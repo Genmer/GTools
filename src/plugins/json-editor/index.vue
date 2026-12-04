@@ -1,30 +1,37 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type { MatchFile, PluginContext } from '@sdk/api'
+import { Compartment, EditorState, Transaction, type TransactionSpec } from '@codemirror/state'
+import { EditorView, type ViewUpdate } from '@codemirror/view'
+import { ensureSyntaxTree, foldAll, unfoldAll } from '@codemirror/language'
 import {
   composeIncomingPayload,
-  countLines,
   decodeUnicodeEscapes,
   escapeJsonString,
   expandIfJson,
   parseJson,
   parseJsonInfo,
   pathAt,
-  posToLineCol,
   reformat,
   stripJsonc,
   unescapeJsonString,
   type JsonError
 } from './logic/json'
-import { highlightJson } from './logic/highlight'
+import { createExtensions, setSearchDecor, setErrorLine, type ExtensionDeps } from './logic/cm-extension'
+import { isDarkTheme, themeExtension } from './logic/cm-theme'
+import { createPasteFilter } from './logic/paste-detect'
+import { applyFolds, relocateFolds, snapshotFoldsByPath } from './logic/fold-ranges'
+import { buildSearchDecorations } from './logic/search-decor'
 import { decodeDraft, encodeDraft } from './logic/draft-codec'
+import { parseFindHistory, pushFindHistory } from './logic/find-history'
 import { findMatches, type SearchMatch } from './logic/search'
-import { windowRange } from './logic/window'
 import { SAMPLE_JSON } from './logic/sample'
 
 const props = defineProps<{ ctx: PluginContext; query: string; initialCommand?: string; initialPayload?: MatchFile[]; initialText?: string }>()
 
 const DRAFT_KEY = 'draft'
+const FIND_HISTORY_KEY = 'find-history'
+const FIND_HISTORY_LIST_ID = 'json-editor-find-history'
 const PARSE_DEBOUNCE_MS = 250
 const SAVE_DEBOUNCE_MS = 500
 /** 超过 1MB 跳过自动格式化（防粘贴大文件时全量重排卡顿），仍可手动格式化 */
@@ -32,14 +39,11 @@ const AUTO_FORMAT_MAX = 1_048_576
 /** JSONPath 预览超过高亮逃逸阈值不再解析（每次光标移动全量走位的成本护栏） */
 const PATH_MAX_LEN = 200_000
 const SEARCH_DEBOUNCE_MS = 150
-const LINE_HEIGHT = 22
-const PAD_TOP = 8
-/** 编辑器内容左内边距（与 .editor-input 的 padding 对齐），列偏移换算像素用 */
-const PAD_LEFT = 12
 
 // demo 态（deep-link demo=1 → initialCommand='demo'）：预填稳定示例且不落盘，避免覆盖用户草稿
 const demoMode = props.initialCommand === 'demo'
 
+// 编辑区单源是 CodeMirror 的 doc，text 只是只读镜像（updateListener 在 docChanged 时回写）驱动校验/落盘防抖
 const text = ref('')
 type Status =
   | { state: 'idle' }
@@ -48,47 +52,34 @@ type Status =
 const status = ref<Status>({ state: 'idle' })
 const tip = ref('')
 
-const editorEl = ref<HTMLTextAreaElement | null>(null)
-const hlEl = ref<HTMLElement | null>(null)
+const editorHostEl = ref<HTMLDivElement | null>(null)
 const searchInputEl = ref<HTMLInputElement | null>(null)
+let view: EditorView | null = null
+const themeCompartment = new Compartment()
+let themeObserver: MutationObserver | undefined
 
-// 滚动位置与视口高度驱动行号槽虚拟窗口
-const editScroll = ref(0)
-const editViewportH = ref(0)
-
-// 搜索条状态机：open/keyword/case/current；命中数组由防抖重算，标记经 highlightJson 叠加
+// 搜索条状态机：open/keyword/case/current；命中数组由防抖重算，标记经搜索装饰呈现
 const searchOpen = ref(false)
 const searchKeyword = ref('')
 const searchCase = ref(false)
 const matches = ref<SearchMatch[]>([])
 const matchesTruncated = ref(false)
 const currentMatch = ref(-1)
+const findHistory = ref<string[]>([])
 
 // JSONPath 光标定位：strictOk/lenientSrc 随 applyParse 缓存，光标移动只重走 pathAt
 const cursorOffset = ref(0)
 const strictOk = ref(false)
 const lenientSrc = ref<string | null>(null)
 
-const highlightedText = computed(() =>
-  highlightJson(text.value, searchOpen.value ? matches.value : [], currentMatch.value)
-)
-
 let parseTimer: ReturnType<typeof setTimeout> | undefined
 let saveTimer: ReturnType<typeof setTimeout> | undefined
 let tipTimer: ReturnType<typeof setTimeout> | undefined
 let searchTimer: ReturnType<typeof setTimeout> | undefined
-let resizeObserver: ResizeObserver | undefined
 
-const lineCount = computed(() => countLines(text.value))
+// text 在此只作响应式触发：doc 变化必先回写它；空文档 CM6 记 1 行，状态栏沿用旧口径显示 0
+const lineCount = computed(() => (text.value === '' || view === null ? 0 : view.state.doc.lines))
 const errLine = computed(() => (status.value.state === 'error' ? status.value.error.line : null))
-
-const gutterWindow = computed(() => windowRange(lineCount.value, editScroll.value, editViewportH.value, LINE_HEIGHT))
-const visibleLineNumbers = computed(() => {
-  const { start, end } = gutterWindow.value
-  const arr: number[] = []
-  for (let i = start; i < end; i++) arr.push(i + 1)
-  return arr
-})
 
 const matchCountLabel = computed(() => {
   if (searchKeyword.value === '') return ''
@@ -143,15 +134,18 @@ function applyParse(): void {
 }
 
 function loadSample(): void {
-  text.value = SAMPLE_JSON
+  replaceAllDoc(SAMPLE_JSON, { addToHistory: false })
   applyParse()
   autoFormat()
 }
 
 /** 自动格式化：优先走 expandIfJson（严格合法重排 + Mongo 导出等宽松 JSON 归一化展开，
- *  危险数字形状与不可解析文本原样）；1MB 上限防大文本同步 parse 卡顿 */
+ *  危险数字形状与不可解析文本原样）；1MB 上限防大文本同步 parse 卡顿。
+ *  只在初始载入/载入示例后调用，与旧版程序化赋值一致不进撤销栈 */
 function autoFormat(): void {
-  const t = text.value
+  const v = view
+  if (v === null) return
+  const t = v.state.doc.toString()
   if (t.trim() === '') return
   if (t.length > AUTO_FORMAT_MAX) {
     flash('内容较大，未自动格式化')
@@ -159,10 +153,49 @@ function autoFormat(): void {
   }
   const expanded = expandIfJson(t)
   if (expanded !== t) {
-    text.value = expanded
+    replaceAllDoc(expanded, { addToHistory: false })
     applyParse()
-    void nextTick(() => editorEl.value?.setSelectionRange(0, 0))
   }
+}
+
+/** 整文替换：单次 dispatch，光标归零；keepFolds 时按 JSONPath 把折叠容器搬到新文本上；
+ *  addToHistory:false 用于程序化载入（草稿/示例），否则 Cmd+Z 会把刚载入的内容整段撤空 */
+function replaceAllDoc(next: string, opts?: { keepFolds?: boolean; addToHistory?: boolean }): void {
+  const v = view
+  if (v === null) return
+  // @codemirror/state 6.7 的 TransactionSpec 没有 addToHistory 字段（写了会被静默忽略），只能走注解
+  const spec: TransactionSpec = {
+    changes: { from: 0, to: v.state.doc.length, insert: next },
+    selection: { anchor: 0 },
+    ...(opts?.addToHistory === false ? { annotations: Transaction.addToHistory.of(false) } : {})
+  }
+  if (opts?.keepFolds) {
+    const paths = snapshotFoldsByPath(v.state, text.value)
+    v.dispatch(spec)
+    const ranges = relocateFolds(next, paths)
+    if (ranges.length > 0) v.dispatch({ effects: applyFolds(ranges) })
+    return
+  }
+  v.dispatch(spec)
+}
+
+/** 选区设为 [offset, to) 并垂直居中；落进折叠区的选择 CM6 会自动展开 */
+function jumpToOffset(offset: number, to = offset): void {
+  const v = view
+  if (v === null) return
+  const from = Math.max(0, Math.min(offset, v.state.doc.length))
+  const head = Math.max(from, Math.min(to, v.state.doc.length))
+  v.focus()
+  v.dispatch({
+    selection: { anchor: from, head },
+    effects: EditorView.scrollIntoView(from, { y: 'center' })
+  })
+}
+
+function jumpToError(): void {
+  if (status.value.state !== 'error') return
+  const { offset } = status.value.error
+  jumpToOffset(offset, offset + 1)
 }
 
 // 拖 .json 入主窗经 files 匹配推荐进入：插件自行授权后读入内容预填（单文件失败不阻塞其余）
@@ -216,19 +249,68 @@ function onFlushDrafts(e: Event): void {
   ;(e as CustomEvent<{ track?(p: Promise<unknown>): void }>).detail?.track?.(p)
 }
 
-function onDocSelectionChange(): void {
-  const ta = editorEl.value
-  if (ta === null || document.activeElement !== ta) return
-  cursorOffset.value = ta.selectionStart
+async function loadFindHistory(): Promise<void> {
+  try {
+    findHistory.value = parseFindHistory(await props.ctx.host.storage.get<unknown>(FIND_HISTORY_KEY))
+  } catch {
+    findHistory.value = []
+  }
+}
+
+function rememberKeyword(kw: string): void {
+  const next = pushFindHistory(findHistory.value, kw)
+  if (next.join('\n') === findHistory.value.join('\n')) return
+  findHistory.value = next
+  void props.ctx.host.storage.set(FIND_HISTORY_KEY, next).catch(() => {
+    // 历史只是便利功能，写失败不打断查找
+  })
+}
+
+function onTransaction(u: ViewUpdate): void {
+  for (const tr of u.transactions) {
+    // 粘贴过滤器是同步的且可能被多次调用，flash 只能放在这里；自动格式化成功静默（与旧版一致）
+    if (tr.isUserEvent('input.paste.skip')) flash('内容较大，未自动格式化')
+  }
+}
+
+const deps: ExtensionDeps = {
+  onDocChanged: (doc) => {
+    text.value = doc
+  },
+  onSelectionChanged: (head) => {
+    cursorOffset.value = head
+  },
+  openSearch,
+  nextMatch,
+  closeSearchIfOpen,
+  insertTwoSpaces,
+  pasteFilter: createPasteFilter({ expand: expandIfJson, max: AUTO_FORMAT_MAX }),
+  onTransaction
+}
+
+function observeTheme(): void {
+  // 插件不可 import 外壳，主窗 App.vue 与独立窗 DetachedHost 都写 html[data-theme]，观察属性即可两窗通用
+  themeObserver = new MutationObserver(() => {
+    view?.dispatch({ effects: themeCompartment.reconfigure(themeExtension(isDarkTheme())) })
+  })
+  themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] })
 }
 
 onMounted(async () => {
-  observeSizes()
-  document.addEventListener('selectionchange', onDocSelectionChange)
+  const host = editorHostEl.value
+  if (host !== null) {
+    view = new EditorView({
+      state: EditorState.create({ doc: '', extensions: createExtensions(deps, themeCompartment) }),
+      parent: host
+    })
+    observeTheme()
+  }
   // 主窗挂载也无害：主窗不发 flush 事件，监听只在 detached 关窗冲刷时生效
   window.addEventListener('gtools:flush-drafts', onFlushDrafts)
+  void loadFindHistory()
   if (demoMode) {
     loadSample()
+    view?.focus()
     return
   }
   // 深链 query 与拖入文件内容仅当自身是合法 JSON 才整体替换草稿（文件优先）；非 JSON 残留不动旧草稿；
@@ -242,26 +324,30 @@ onMounted(async () => {
   }
   const q = [props.query.trim(), (props.initialText ?? '').trim()].filter((s) => s !== '').join('\n')
   const fileText = await loadPayloadFiles()
-  text.value = composeIncomingPayload(base, q, fileText)
+  if (view === null) return
+  const initial = composeIncomingPayload(base, q, fileText)
+  if (initial !== '') replaceAllDoc(initial, { addToHistory: false })
   applyParse()
   autoFormat()
-  void nextTick(() => editorEl.value?.focus())
+  view.focus()
 })
 
 onBeforeUnmount(() => {
   if (parseTimer !== undefined) clearTimeout(parseTimer)
   if (tipTimer !== undefined) clearTimeout(tipTimer)
   if (searchTimer !== undefined) clearTimeout(searchTimer)
-  document.removeEventListener('selectionchange', onDocSelectionChange)
+  themeObserver?.disconnect()
+  themeObserver = undefined
+  view?.destroy()
+  view = null
   window.removeEventListener('gtools:flush-drafts', onFlushDrafts)
   if (saveTimer !== undefined) {
     clearTimeout(saveTimer)
     void persist()
   }
-  resizeObserver?.disconnect()
 })
 
-// 实时校验防抖 + 草稿防抖落盘；nextTick 同步高亮层尺寸（滚动条出现只改 clientWidth，ResizeObserver 不触发）
+// 实时校验防抖 + 草稿防抖落盘
 watch(text, () => {
   if (parseTimer !== undefined) clearTimeout(parseTimer)
   parseTimer = setTimeout(applyParse, PARSE_DEBOUNCE_MS)
@@ -270,7 +356,6 @@ watch(text, () => {
     saveTimer = undefined
     void persist()
   }, SAVE_DEBOUNCE_MS)
-  void nextTick(syncEditorMetrics)
 })
 
 watch([text, searchKeyword, searchCase], () => {
@@ -279,75 +364,15 @@ watch([text, searchKeyword, searchCase], () => {
   searchTimer = setTimeout(recomputeMatches, SEARCH_DEBOUNCE_MS)
 })
 
-function syncEditorMetrics(): void {
-  const ta = editorEl.value
-  const hl = hlEl.value
-  if (ta !== null) editViewportH.value = ta.clientHeight
-  // 高亮层盒显式钉在 textarea 内容盒上：全局 10px 滚动条槽出现会让内容盒各窄 10px，
-  // 恒 100% 宽的高亮层就会与正文横向错开/右缘空带；width 同步顺带消掉 scrollLeft 上限差
-  if (ta !== null && hl !== null) {
-    hl.style.width = `${ta.clientWidth}px`
-    hl.style.height = `${ta.clientHeight}px`
-  }
-}
+watch(errLine, (n) => {
+  view?.dispatch({ effects: setErrorLine.of(n) })
+})
 
-function observeSizes(): void {
-  syncEditorMetrics()
-  const ta = editorEl.value
-  if (typeof ResizeObserver === 'undefined' || ta === null) return
-  resizeObserver = new ResizeObserver(() => syncEditorMetrics())
-  resizeObserver.observe(ta)
-}
-
-function onEditorScroll(): void {
-  const ta = editorEl.value
-  if (ta === null) return
-  editScroll.value = ta.scrollTop
-  editViewportH.value = ta.clientHeight
-  if (hlEl.value !== null) {
-    hlEl.value.scrollTop = ta.scrollTop
-    hlEl.value.scrollLeft = ta.scrollLeft
-  }
-}
-
-// 等宽字符宽只测一次（隐藏探针挂在已带编辑器字体的高亮层里），列偏移估算像素用
-let cachedCharWidth = 0
-function measureCharWidth(): number {
-  if (cachedCharWidth > 0) return cachedCharWidth
-  const host = hlEl.value
-  if (host === null) return 0
-  const span = document.createElement('span')
-  span.style.position = 'absolute'
-  span.style.visibility = 'hidden'
-  span.style.whiteSpace = 'pre'
-  span.textContent = '0'.repeat(20)
-  host.appendChild(span)
-  cachedCharWidth = span.getBoundingClientRect().width / 20
-  span.remove()
-  return cachedCharWidth
-}
-
-/** 光标 offset 垂直居中 + 横向 scrollLeft 居中（wrap="off" 下长行命中不滚出视口） */
-function centerOffset(offset: number): void {
-  const ta = editorEl.value
-  if (ta === null) return
-  const { line, column } = posToLineCol(text.value, offset)
-  ta.scrollTop = Math.max(0, (line - 1) * LINE_HEIGHT - Math.max(0, ta.clientHeight / 2 - LINE_HEIGHT))
-  const w = measureCharWidth()
-  if (w > 0) ta.scrollLeft = Math.max(0, (column - 1) * w + PAD_LEFT - ta.clientWidth / 2)
-  onEditorScroll()
-}
-
-function jumpToError(): void {
-  if (status.value.state !== 'error') return
-  const { offset } = status.value.error
-  const ta = editorEl.value
-  if (ta === null) return
-  ta.focus()
-  ta.setSelectionRange(offset, Math.min(offset + 1, text.value.length))
-  cursorOffset.value = offset
-  centerOffset(offset)
-}
+watch([matches, currentMatch], () => {
+  const v = view
+  if (v === null) return
+  v.dispatch({ effects: setSearchDecor.of(buildSearchDecorations(matches.value, currentMatch.value, v.state.doc.length)) })
+})
 
 // 搜索条 -------------------------------------------------------------------
 
@@ -362,9 +387,11 @@ function recomputeMatches(): void {
 
 function openSearch(): void {
   searchOpen.value = true
-  const ta = editorEl.value
-  const sel = ta !== null ? text.value.slice(ta.selectionStart, ta.selectionEnd) : ''
-  if (sel !== '') searchKeyword.value = sel
+  if (view !== null) {
+    const { from, to } = view.state.selection.main
+    const sel = view.state.sliceDoc(from, to)
+    if (sel !== '') searchKeyword.value = sel
+  }
   recomputeMatches()
   void nextTick(() => {
     searchInputEl.value?.focus()
@@ -372,14 +399,25 @@ function openSearch(): void {
   })
 }
 
-// Esc 关搜索条必须 preventDefault：宿主窗口级 Esc 会退出插件但尊重 defaultPrevented（App.vue），
-// 不阻断就是「关搜索条 + 退出插件」双动作；搜索条已关时 Esc 才冒泡给宿主逐级退出
+// Esc 关搜索条必须被编辑器消费（keymap 返回 true 即 preventDefault）：宿主窗口级 Esc 会退出插件但尊重
+// defaultPrevented（App.vue），不阻断就是「关搜索条 + 退出插件」双动作；搜索条已关时放行给宿主逐级退出
 function closeSearch(): void {
   searchOpen.value = false
   matches.value = []
   matchesTruncated.value = false
   currentMatch.value = -1
-  void nextTick(() => editorEl.value?.focus())
+  void nextTick(() => view?.focus())
+}
+
+function closeSearchIfOpen(): boolean {
+  if (!searchOpen.value) return false
+  closeSearch()
+  return true
+}
+
+function nextMatch(): void {
+  if (searchOpen.value) stepMatch(1)
+  else openSearch()
 }
 
 function stepMatch(dir: 1 | -1): void {
@@ -387,18 +425,19 @@ function stepMatch(dir: 1 | -1): void {
   if (len === 0) return
   const cur = currentMatch.value
   currentMatch.value = cur < 0 ? 0 : (cur + dir + len) % len
+  rememberKeyword(searchKeyword.value)
   revealMatch()
 }
 
-// 不抢焦点：命中呈现靠高亮层 mark（textarea 文本本就透明），焦点留在搜索框才能连续 Enter 跳转
+// 不抢焦点：命中呈现靠搜索装饰，焦点留在搜索框才能连续 Enter 跳转
 function revealMatch(): void {
-  const ta = editorEl.value
-  const idx = currentMatch.value
-  if (ta === null || idx < 0 || idx >= matches.value.length) return
-  const m = matches.value[idx]
-  ta.setSelectionRange(m.start, m.end)
-  cursorOffset.value = m.start
-  centerOffset(m.start)
+  const v = view
+  const m = matches.value[currentMatch.value]
+  if (v === null || m === undefined) return
+  v.dispatch({
+    selection: { anchor: m.start, head: m.end },
+    effects: EditorView.scrollIntoView(m.start, { y: 'center' })
+  })
 }
 
 function onSearchKeydown(e: KeyboardEvent): void {
@@ -420,36 +459,26 @@ function toggleSearchCase(): void {
   }
 }
 
-function onEditorKeydown(e: KeyboardEvent): void {
-  if (e.isComposing) return
-  if ((e.ctrlKey || e.metaKey) && (e.key === 'f' || e.key === 'F')) {
-    e.preventDefault()
-    openSearch()
-    return
-  }
-  if (e.key === 'F3') {
-    e.preventDefault()
-    if (searchOpen.value) stepMatch(1)
-    else openSearch()
-    return
-  }
-  if (e.key === 'Escape' && searchOpen.value) {
-    e.preventDefault()
-    closeSearch()
-  }
-}
-
 // 工具动作 -------------------------------------------------------------------
 
-// 粘贴前编辑器为空/纯空白才自动格式化：已有内容时拼接结果多半非法，交回状态栏提示
-async function onPaste(): Promise<void> {
-  const before = text.value
-  await nextTick()
-  if (before.trim() === '') autoFormat()
+// 等宽编辑器里 Tab 缩进两格（与格式化缩进一致，替换选区），不把焦点切走
+function insertTwoSpaces(v: EditorView): void {
+  v.dispatch(v.state.replaceSelection('  '), { scrollIntoView: true, userEvent: 'input' })
 }
 
-/** 手动格式化/压缩允许预剥（宽松才合法时先 stripJsonc）；程序化设 value 会清空 textarea 撤销栈、
- *  剥掉的注释不可恢复，flash 必须明示丢弃处数 */
+function onFoldAll(): void {
+  const v = view
+  if (v === null) return
+  // 折叠信息来自语法树，大文档可能尚未解析完：先同步补齐再折
+  ensureSyntaxTree(v.state, v.state.doc.length, 5000)
+  foldAll(v)
+}
+
+function onUnfoldAll(): void {
+  if (view !== null) unfoldAll(view)
+}
+
+/** 手动格式化/压缩允许预剥（宽松才合法时先 stripJsonc）；丢弃的注释/尾逗号可经撤销栈找回，flash 明示丢弃处数 */
 function applyReformat(indent: number): void {
   const src = text.value
   let body = src
@@ -468,16 +497,16 @@ function applyReformat(indent: number): void {
     flash(`格式化失败：第 ${r.error.line} 行 ${r.error.message}`)
     return
   }
-  text.value = r.text
+  // 格式化保留折叠；压缩成单行后折叠只剩行内 {...} 占位，按产品口径直接重置
+  replaceAllDoc(r.text, { keepFolds: indent !== 0 })
   applyParse()
   flash(
     ignored > 0
-      ? `已${indent === 0 ? '压缩' : '格式化'}（丢弃 ${ignored} 处注释/尾逗号，撤销栈已清空）`
+      ? `已${indent === 0 ? '压缩' : '格式化'}（丢弃 ${ignored} 处注释/尾逗号）`
       : indent === 0
         ? '已压缩'
         : '已格式化（2 空格缩进）'
   )
-  void nextTick(() => editorEl.value?.setSelectionRange(0, 0))
 }
 
 function onFormat(): void {
@@ -501,9 +530,9 @@ function onValidate(): void {
 }
 
 function onClear(): void {
-  text.value = ''
+  replaceAllDoc('')
   applyParse()
-  void nextTick(() => editorEl.value?.focus())
+  view?.focus()
 }
 
 async function onCopy(): Promise<void> {
@@ -524,7 +553,7 @@ function onEscapeJson(): void {
     flash('内容为空')
     return
   }
-  text.value = escapeJsonString(text.value)
+  replaceAllDoc(escapeJsonString(text.value))
   flash('已转义为 JSON 字符串字面量')
 }
 
@@ -534,7 +563,7 @@ function onUnescapeJson(): void {
     flash('不是单个 JSON 字符串字面量，未改写')
     return
   }
-  text.value = out
+  replaceAllDoc(out)
   flash('已还原字符串内容')
 }
 
@@ -544,7 +573,7 @@ function onDecodeUnicode(): void {
     flash('未发现 \\uXXXX 转义')
     return
   }
-  text.value = out
+  replaceAllDoc(out)
   flash('已把 \\uXXXX 转为字符')
 }
 
@@ -560,15 +589,6 @@ async function onCopyPath(): Promise<void> {
   } catch {
     flash('复制失败')
   }
-}
-
-// 等宽编辑器里 Tab 缩进两格（与格式化缩进一致），不把焦点切走
-function onTab(e: KeyboardEvent): void {
-  const ta = e.target as HTMLTextAreaElement
-  const { selectionStart: s, selectionEnd: end } = ta
-  e.preventDefault()
-  text.value = `${text.value.slice(0, s)}  ${text.value.slice(end)}`
-  void nextTick(() => ta.setSelectionRange(s + 2, s + 2))
 }
 </script>
 
@@ -588,6 +608,8 @@ function onTab(e: KeyboardEvent): void {
       <button class="btn" title="整文恰为单个 JSON 字符串字面量时还原其内容" @click="onUnescapeJson">去转义</button>
       <button class="btn" title="把 \uXXXX 转义还原为字符（代理对合并）" @click="onDecodeUnicode">U→中</button>
       <button class="btn" title="查找（Ctrl+F，Enter/Shift+Enter 跳转，Esc 关闭）" @click="openSearch">搜索</button>
+      <button class="btn" title="折叠全部对象/数组节点（Ctrl+Alt+[）" @click="onFoldAll">全部折叠</button>
+      <button class="btn" title="展开全部已折叠节点（Ctrl+Alt+]）" @click="onUnfoldAll">全部展开</button>
       <button class="btn" @click="onClear">清空</button>
       <span class="spacer"></span>
       <span class="tip" :title="tip">{{ tip }}</span>
@@ -603,8 +625,12 @@ function onTab(e: KeyboardEvent): void {
         type="text"
         spellcheck="false"
         placeholder="查找…"
+        :list="FIND_HISTORY_LIST_ID"
         @keydown="onSearchKeydown"
       />
+      <datalist :id="FIND_HISTORY_LIST_ID">
+        <option v-for="h in findHistory" :key="h" :value="h" />
+      </datalist>
       <span class="search-count" :title="matchesTruncated ? `命中过多，仅标记前 ${matches.length} 处` : ''">
         {{ matchCountLabel }}
       </span>
@@ -621,37 +647,7 @@ function onTab(e: KeyboardEvent): void {
     </div>
 
     <section class="editor-pane">
-      <div class="gutter" aria-hidden="true">
-        <div
-          class="gutter-move"
-          :style="{ transform: `translateY(${-editScroll}px)`, height: `${lineCount * LINE_HEIGHT + PAD_TOP * 2}px` }"
-        >
-          <div
-            v-for="n in visibleLineNumbers"
-            :key="n"
-            class="ln"
-            :class="{ err: n === errLine }"
-            :style="{ top: `${PAD_TOP + (n - 1) * LINE_HEIGHT}px` }"
-          >
-            {{ n }}
-          </div>
-        </div>
-      </div>
-      <div class="editor-container">
-        <pre ref="hlEl" class="editor-hl" aria-hidden="true"><code v-html="highlightedText"></code></pre>
-        <textarea
-          ref="editorEl"
-          v-model="text"
-          class="editor-input"
-          wrap="off"
-          spellcheck="false"
-          placeholder="输入或粘贴 JSON，自动格式化；Ctrl+F 搜索"
-          @scroll="onEditorScroll"
-          @keydown="onEditorKeydown"
-          @keydown.tab="onTab"
-          @paste="onPaste"
-        ></textarea>
-      </div>
+      <div ref="editorHostEl" class="cm-host"></div>
     </section>
 
     <footer class="statusbar" :class="status.state">
@@ -792,7 +788,7 @@ function onTab(e: KeyboardEvent): void {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 }
 /* 单 pane 单底色：透明/玻璃主题下 --border 是半透明色，多层半透明底叠加会让 1px 边框视觉重影，
-   gutter 不再要独立底色，只以一条 border-right 分区 */
+   行号/折叠槽不要独立底色，只以一条 border-right 分区 */
 .editor-pane {
   flex: 1;
   min-height: 0;
@@ -802,121 +798,11 @@ function onTab(e: KeyboardEvent): void {
   overflow: hidden;
   background: var(--bg);
 }
-.gutter {
-  flex: none;
-  width: 44px;
-  overflow: hidden;
-  position: relative;
-  border-right: 1px solid var(--border);
-  user-select: none;
-}
-.gutter-move {
-  position: relative;
-}
-/* 行号与 textarea 逐行对齐依赖：两侧 line-height/上边距均为 22px/8px（见 LINE_HEIGHT/PAD_TOP） */
-.ln {
-  position: absolute;
-  right: 8px;
-  height: 22px;
-  line-height: 22px;
-  font-size: var(--fs-foot);
-  color: var(--fg-dim);
-  text-align: right;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-}
-.ln.err {
-  color: var(--danger);
-  font-weight: 700;
-}
-.editor-container {
+/* CodeMirror 自身的 .cm-* 样式写在 logic/cm-theme.ts（动态 DOM，scoped 打不到）；这里只管容器尺寸 */
+.cm-host {
   flex: 1;
   min-width: 0;
   height: 100%;
-  position: relative;
-  overflow: hidden;
-}
-.editor-hl,
-.editor-input {
-  position: absolute;
-  top: 0;
-  left: 0;
-  /* 缺尺寸时 absolute textarea 按默认 rows=2/cols=20 渲染，视口塌陷成约 2 行高（v0.0.29 回归根因） */
-  width: 100%;
-  height: 100%;
-  margin: 0;
-  padding: 8px 12px;
-  border: none;
-  box-sizing: border-box;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 13px;
-  line-height: 22px;
-  white-space: pre;
-  tab-size: 2;
-}
-.editor-hl {
-  overflow: hidden;
-  pointer-events: none;
-  background: transparent;
-  color: var(--fg);
-}
-.editor-hl code {
-  font-family: inherit;
-  font-size: inherit;
-  line-height: inherit;
-  white-space: pre;
-}
-.editor-input {
-  resize: none;
-  outline: none;
-  background: transparent;
-  color: transparent;
-  caret-color: var(--accent);
-  overflow: auto;
-  z-index: 1;
-}
-.editor-input::placeholder {
-  color: var(--fg-dim);
-}
-.editor-input::selection {
-  background: var(--active-row);
-  color: transparent;
-}
-.editor-hl :deep(.hl-key),
-.hl-key {
-  color: var(--accent);
-  font-weight: 500;
-}
-.editor-hl :deep(.hl-str),
-.hl-str {
-  color: var(--ok);
-}
-.editor-hl :deep(.hl-num),
-.hl-num {
-  color: var(--warn);
-}
-.editor-hl :deep(.hl-bool),
-.hl-bool {
-  color: var(--danger);
-  font-weight: 500;
-}
-.editor-hl :deep(.hl-null),
-.hl-null {
-  color: var(--fg-dim);
-  font-style: italic;
-}
-.editor-hl :deep(.hl-punct),
-.hl-punct {
-  color: var(--fg-dim);
-  opacity: 0.8;
-}
-/* 显式覆盖 <mark> 的 UA 黄底黑字：普通命中主题弱底、当前命中主题强调色 */
-.editor-hl :deep(mark.hl-hit) {
-  background: var(--accent-dim);
-  color: inherit;
-}
-.editor-hl :deep(mark.hl-hit-cur) {
-  background: var(--accent);
-  color: var(--on-accent);
 }
 .statusbar {
   flex: none;

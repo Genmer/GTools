@@ -305,7 +305,8 @@ export function showSearchWindow(): void {
     // 隐藏状态下把标志关→开一次，让窗口重新归到当前空间（可见时不翻动，防把窗踢出所在空间）
     if (!win.isVisible()) win.setVisibleOnAllWorkspaces(false, { skipTransformProcessType: true })
     win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true, skipTransformProcessType: true })
-    win.setAlwaysOnTop(true, 'screen-saver', 1)
+    // pop-up-menu 级已高于程序坞、菜单栏和全屏应用的窗口；不用 screen-saver 级——0.0.67 起用过，用户反馈主窗口截不到图
+    win.setAlwaysOnTop(true, 'pop-up-menu')
     // 先不激活地显示，让窗口先落到当前空间（含别的应用的全屏空间），再取键盘焦点
     win.showInactive()
     win.moveTop()

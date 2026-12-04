@@ -1,6 +1,6 @@
 {
   "name": "gtools",
-  "version": "0.0.70",
+  "version": "0.0.71",
   "description": "自制类 uTools 的桌面效率启动器（插件化）",
   "main": "./out/main/index.mjs",
   "author": "genmer",
@@ -15,6 +15,12 @@
     "dist:win": "electron-vite build && electron-builder --win --publish never"
   },
   "dependencies": {
+    "@codemirror/commands": "^6.11.2",
+    "@codemirror/lang-json": "^6.0.2",
+    "@codemirror/language": "^6.13.1",
+    "@codemirror/state": "^6.7.6",
+    "@codemirror/view": "^6.44.2",
+    "@lezer/highlight": "^1.2.5",
     "marked": "^18.0.14",
     "pdf-lib": "^1.17.1",
     "pinyin-pro": "^3.29.4",

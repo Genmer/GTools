@@ -287,9 +287,15 @@ async function removeCommandHotkey(h: CommandHotkey): Promise<void> {
 }
 
 // ---- 插件分区 ----
-async function togglePlugin(id: string, enabled: boolean): Promise<void> {
-  const r = await host('plugins:set-enabled', { id, enabled })
-  if (!r.ok) opError.value = r.error ?? '操作失败'
+async function togglePlugin(e: Event, id: string): Promise<void> {
+  const input = e.target as HTMLInputElement
+  const before = !input.checked
+  const r = await host('plugins:set-enabled', { id, enabled: input.checked })
+  if (!r.ok) {
+    // 失败回滚：p.enabled 由宿主 plugin-state-changed 回流，DOM 开关不能领先于它
+    input.checked = before
+    opError.value = r.error ?? '操作失败'
+  }
 }
 
 // 过滤框只做 name/id 子串匹配（大小写不敏感），不引入拼音（克制）
@@ -820,7 +826,7 @@ onBeforeUnmount(() => {
               <span class="desc">{{ p.manifest.id }} · v{{ p.manifest.version }}</span>
             </div>
             <label class="switch">
-              <input type="checkbox" :checked="p.enabled" @change="togglePlugin(p.manifest.id, ($event.target as HTMLInputElement).checked)" />
+              <input type="checkbox" :checked="p.enabled" @change="togglePlugin($event, p.manifest.id)" />
               <span>{{ p.enabled ? '已启用' : '已禁用' }}</span>
             </label>
           </div>

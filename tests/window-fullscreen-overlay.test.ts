@@ -154,7 +154,7 @@ describe('主窗 darwin 全屏覆盖（进程类型只由 app.dock.hide() 定型
   it('唤起顺序：全空间可见 → 置顶 → 不激活显示 → 置顶序 → 取焦点（先落到当前空间再要键盘）', async () => {
     await createAndReady('darwin')
     windowMod.showSearchWindow()
-    expect(win.setAlwaysOnTop).toHaveBeenCalledWith(true, 'screen-saver', 1)
+    expect(win.setAlwaysOnTop).toHaveBeenCalledWith(true, 'pop-up-menu')
     expect(lastOrder(win.setVisibleOnAllWorkspaces)).toBeLessThan(lastOrder(win.setAlwaysOnTop))
     expect(lastOrder(win.setAlwaysOnTop)).toBeLessThan(lastOrder(win.showInactive))
     expect(lastOrder(win.showInactive)).toBeLessThan(lastOrder(win.moveTop))

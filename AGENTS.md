@@ -6,7 +6,7 @@
 
 - Electron 44 + Vue 3 组合式 API + TypeScript（strict）
 - 构建 electron-vite 5：**主进程 ESM（out/main/index.mjs）、preload CJS（out/preload/index.cjs，sandbox:true 下 preload 不能用 ESM）**、渲染层 Vite + @vitejs/plugin-vue
-- 运行时依赖只许 `vue`、`pinyin-pro`、`qrcode`、`marked`、`pdf-lib`（新增纯 JS 库须先确认无原生编译）；**禁止引入需要原生编译（node-gyp）的依赖**（本机 CLT 有已知坑）
+- 运行时依赖只许 `vue`、`pinyin-pro`、`qrcode`、`marked`、`pdf-lib`、`@codemirror/state`、`@codemirror/view`、`@codemirror/language`、`@codemirror/commands`、`@codemirror/lang-json`、`@lezer/highlight`（CodeMirror 6 分包，仅 json-editor 插件消费；新增纯 JS 库须先确认无原生编译）；**禁止引入需要原生编译（node-gyp）的依赖**（本机 CLT 有已知坑）
 - .npmrc 必须保留 npmmirror registry 与 electron 镜像，勿删
 - 测试 vitest（node 环境纯逻辑）；被测主进程模块的 electron/fs 依赖一律构造注入，不在顶层 import electron
 
@@ -23,7 +23,7 @@ tests/                  vitest 单测，文件名与被测模块对应
 
 ## 插件规约
 
-- 插件渲染层只许 import：`@sdk/*`、`vue`、白名单纯 JS 依赖（`pinyin-pro` / `qrcode` / `marked` / `pdf-lib`）、自己目录内相对路径；**插件两两之间禁止 import**（零共享状态）
+- 插件渲染层只许 import：`@sdk/*`、`vue`、白名单纯 JS 依赖（`pinyin-pro` / `qrcode` / `marked` / `pdf-lib` / `@codemirror/*` / `@lezer/*`）、自己目录内相对路径；**插件两两之间禁止 import**（零共享状态）
 - backend 额外允许 `node:` 前缀内建模块（http/os/crypto 等），仍禁止 import electron；文件读写/对话框/浮窗等能力只经 ctx（权限与用户授权路径边界）
 - 新增公共能力用法（浮窗、文件对话框、受限文件读写、net 增强、备份格式）见 `docs/DESIGN.md` 附录 A
 - manifest 必须 `protocolVersion: 1`；id 为 kebab-case；keywords 非空且不得与启用插件冲突；`activation: 'resident'` 必须带 backend

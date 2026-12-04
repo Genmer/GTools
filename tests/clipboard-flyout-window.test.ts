@@ -47,7 +47,8 @@ import {
   createClipboardFlyoutWindow,
   getClipboardFlyoutWindow,
   reanchorClipboardFlyout,
-  setClipboardFlyoutPosition
+  setClipboardFlyoutPosition,
+  showClipboardFlyout
 } from '../src/main/clipboard-flyout-window'
 import { applyThemeToBrowserWindow, getSearchWindow } from '../src/main/window'
 
@@ -156,6 +157,14 @@ describe('applyThemeToClipboardFlyout', () => {
       Object.defineProperty(process, 'platform', { value: realPlatform, configurable: true })
     }
   })
+
+  it('面板窗口置顶层级为 status 级：高于普通窗口、低于主窗的 pop-up-menu 级，不用 screen-saver 级', () => {
+    fakeFlyout.win = makeFlyoutWin()
+    vi.mocked(getSearchWindow).mockReturnValue(fakeMain)
+    createClipboardFlyoutWindow()
+    expect(fakeFlyout.win.setAlwaysOnTop).toHaveBeenCalledTimes(1)
+    expect(fakeFlyout.win.setAlwaysOnTop).toHaveBeenCalledWith(true, 'status')
+  })
 })
 
 describe('B5 会话拖动偏移（review medium 修法 b）', () => {
@@ -235,5 +244,20 @@ describe('B5 会话拖动偏移（review medium 修法 b）', () => {
     fireFlyoutMove()
     reanchorClipboardFlyout()
     expect(fakeFlyout.win.setBounds).toHaveBeenLastCalledWith({ x: 1620, y: 80, width: 300, height: 420 })
+  })
+})
+
+describe('启停生命周期', () => {
+  it('主窗可见时启用即建窗；off 销毁后 getClipboardFlyoutWindow 为 null 且 showClipboardFlyout 不再构造', () => {
+    fakeFlyout.win = makeFlyoutWin()
+    vi.mocked(getSearchWindow).mockReturnValue(fakeMain)
+    setClipboardFlyoutPosition('right')
+    expect(getClipboardFlyoutWindow()).not.toBeNull()
+    expect(BrowserWindow).toHaveBeenCalledTimes(1)
+    setClipboardFlyoutPosition('off')
+    expect(fakeFlyout.win.destroy).toHaveBeenCalledTimes(1)
+    expect(getClipboardFlyoutWindow()).toBeNull()
+    showClipboardFlyout()
+    expect(BrowserWindow).toHaveBeenCalledTimes(1)
   })
 })
