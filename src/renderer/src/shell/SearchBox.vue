@@ -176,7 +176,10 @@ function onKeydown(e: KeyboardEvent): void {
   <div class="searchbox" @mousedown.prevent="inputRef?.focus()" @paste="onPaste">
     <template v-if="router.mode === 'plugin' && activeManifest">
       <div class="plugin-tag" :title="activeManifest.name">
-        <span class="tag-icon">{{ activeManifest.icon }}</span>
+        <span class="tag-icon">
+          <img v-if="activeManifest.icon.startsWith('data:image')" class="tag-icon-img" :src="activeManifest.icon" alt="" />
+          <template v-else>{{ activeManifest.icon }}</template>
+        </span>
         <span class="tag-name">{{ activeManifest.name }}</span>
         <button class="tag-close" title="退出插件 (Esc)" @mousedown.prevent @click="emit('exit')">
           <svg viewBox="0 0 24 24" width="11" height="11" aria-hidden="true">
@@ -345,8 +348,17 @@ input::placeholder {
 }
 .tag-icon {
   flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   font-size: 14px;
   line-height: 1;
+}
+.tag-icon-img {
+  width: 16px;
+  height: 16px;
+  border-radius: 4px;
+  object-fit: contain;
 }
 .tag-name {
   font-size: var(--fs-sub);

@@ -792,6 +792,11 @@ function exitToGlobal(): void {
 
 // SearchBox 的 exit（Esc/Backspace/胶囊×）退插件后模板切回全局，焦点必须显式还给输入框，否则断键盘心流
 function onExitFromSearchBox(): void {
+  if (router.mode === 'global' && router.query.trim() === '' && appsExpanded.value) {
+    appsExpanded.value = false
+    void nextTick(() => searchBox.value?.focus())
+    return
+  }
   const wasInPlugin = router.mode === 'plugin'
   exitLevel(enabledManifests.value)
   if (wasInPlugin || router.mode === 'global') {
@@ -818,6 +823,19 @@ function toggleSettings(): void {
 function onWindowKeydown(e: KeyboardEvent): void {
 
   if (isDetachedWindow.value || isFlyoutWindow.value) return
+  if (
+    e.key === 'Escape' &&
+    router.mode === 'global' &&
+    router.query.trim() === '' &&
+    appsExpanded.value &&
+    !e.isComposing &&
+    !e.defaultPrevented
+  ) {
+    e.preventDefault()
+    appsExpanded.value = false
+    void nextTick(() => searchBox.value?.focus())
+    return
+  }
   // 设置页 Esc：焦点常落在页面控件上（搜索框之外），SearchBox 收不到，须窗口级兜底（已消费的 Esc 不劫持）
   if (e.key === 'Escape' && router.mode === 'settings' && !e.isComposing && !e.defaultPrevented) {
     e.preventDefault()
@@ -919,6 +937,7 @@ function onVisibilityChange(): void {
     // 隐私默认：推送与拖入集只在窗口可见会话内保留，隐藏即清（对齐 dropFiles 声明处注释）
     pushedItems.value = []
     releaseDrop()
+    appsExpanded.value = false
     // 主搜索态隐藏即清场：再唤起首帧即空态、高度同步就位，不再「旧内容闪换+二次 resize」；
     // 插件/设置态不清（resetForShow 无 force 分支原样保留现场）
     resetForShow()

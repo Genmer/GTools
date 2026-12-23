@@ -546,7 +546,10 @@ onBeforeUnmount(() => {
         <div v-if="matchedPlugins.length > 0" class="group">
           <div class="group-title">插件</div>
           <div v-for="p in matchedPlugins" :key="p.manifest.id" class="row hover-row plugin-row">
-            <span class="icon">{{ p.manifest.icon }}</span>
+            <span class="icon">
+              <img v-if="p.manifest.icon.startsWith('data:image')" class="icon-img" :src="p.manifest.icon" alt="" />
+              <template v-else>{{ p.manifest.icon }}</template>
+            </span>
             <div class="row-main">
               <span class="name">{{ p.manifest.name }}</span>
               <span class="desc">{{ p.manifest.id }} · v{{ p.manifest.version }}</span>
@@ -930,7 +933,10 @@ onBeforeUnmount(() => {
           <div class="group-title">已安装插件</div>
           <input v-model="pluginFilter" class="select filter-input" placeholder="过滤插件（名称 / id）" spellcheck="false" />
           <div v-for="p in filteredPlugins" :key="p.manifest.id" class="row hover-row plugin-row">
-            <span class="icon">{{ p.manifest.icon }}</span>
+            <span class="icon">
+              <img v-if="p.manifest.icon.startsWith('data:image')" class="icon-img" :src="p.manifest.icon" alt="" />
+              <template v-else>{{ p.manifest.icon }}</template>
+            </span>
             <div class="row-main">
               <span class="name">{{ p.manifest.name }}</span>
               <span class="desc">{{ p.manifest.id }} · v{{ p.manifest.version }}</span>
@@ -1325,7 +1331,19 @@ onBeforeUnmount(() => {
   cursor: not-allowed;
 }
 .plugin-row .icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  flex: none;
   font-size: 18px;
+}
+.plugin-row .icon-img {
+  width: 20px;
+  height: 20px;
+  border-radius: 4px;
+  object-fit: contain;
 }
 .cmd-row .name {
   min-width: 0;

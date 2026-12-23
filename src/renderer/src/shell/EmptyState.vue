@@ -242,7 +242,7 @@ function letterOf(name: string): string {
             :data-idx="clipCount + recentTiles.length + apps.length"
             role="button"
             tabindex="-1"
-            :title="appsExpanded ? '收起应用列表' : '展开全部应用'"
+            :title="appsExpanded ? '收起应用列表 (Esc)' : '展开全部应用'"
             @mouseenter="emit('hover', clipCount + recentTiles.length + apps.length)"
             @click="emit('toggleApps')"
           >
@@ -298,7 +298,8 @@ function letterOf(name: string): string {
           @mouseenter="emit('hover', clipCount + i)"
           @click="emit('select', clipCount + i)"
         >
-          <span class="tile emoji">{{ m.icon }}</span>
+          <span v-if="isImg(m.icon)" class="tile"><img :src="m.icon" alt="" /></span>
+          <span v-else class="tile emoji">{{ m.icon }}</span>
           <span class="name">{{ m.name }}</span>
         </button>
       </div>
@@ -314,7 +315,10 @@ function letterOf(name: string): string {
         @mouseenter="emit('hover', clipCount + plugins.length + j)"
         @click="emit('select', clipCount + plugins.length + j)"
       >
-        <span class="row-icon">{{ r.icon }}</span>
+        <span class="row-icon">
+          <img v-if="isImg(r.icon)" class="row-icon-img" :src="r.icon" alt="" />
+          <template v-else>{{ r.icon }}</template>
+        </span>
         <span class="row-title">{{ r.title }}</span>
         <span class="row-sub">{{ r.subtitle }}</span>
       </button>
@@ -652,6 +656,12 @@ function letterOf(name: string): string {
   background: var(--bg-raised);
   font-size: 16px;
   line-height: 1;
+}
+.row-icon-img {
+  width: 20px;
+  height: 20px;
+  border-radius: 4px;
+  object-fit: contain;
 }
 .row-title {
   flex: none;
