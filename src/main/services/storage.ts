@@ -103,14 +103,25 @@ export class PluginStorageService {
     return next
   }
 
+  /** 防止同进程 backend 误改返回对象或入参对象污染内存缓存 */
+  private cloneValue<T>(v: T): T {
+    if (v === null || typeof v !== 'object') return v
+    try {
+      return structuredClone(v)
+    } catch {
+      return v
+    }
+  }
+
   async get(pluginId: string, key: string): Promise<unknown> {
-    return (await this.readAll(pluginId))[key] ?? null
+    return this.cloneValue((await this.readAll(pluginId))[key] ?? null)
   }
 
   async set(pluginId: string, key: string, value: unknown): Promise<void> {
+    const copy = this.cloneValue(value)
     await this.enqueueWrite(pluginId, async () => {
       const all = await this.readAll(pluginId)
-      all[key] = value
+      all[key] = copy
       await this.writeAll(pluginId, all)
     })
   }
@@ -140,7 +151,7 @@ export class PluginStorageService {
       if (!ent.isDirectory()) continue
       try {
         const kv = await this.readAll(ent.name)
-        if (Object.keys(kv).length > 0) out[ent.name] = kv
+        if (Object.keys(kv).length > 0) out[ent.name] = this.cloneValue(kv)
       } catch (err) {
         // 单插件读失败只跳过该插件留痕，不炸整包备份（readAll 只对非 ENOENT 抛错）
         console.warn(`GTools 备份跳过插件存储（${ent.name}）：${err instanceof Error ? err.message : String(err)}`)
@@ -151,9 +162,10 @@ export class PluginStorageService {
 
   /** 备份导入用：整体替换某插件的 KV（传 {} 即清空该插件数据） */
   async replaceAll(pluginId: string, kv: Record<string, unknown>): Promise<void> {
+    const copy = this.cloneValue(kv)
     await this.enqueueWrite(pluginId, async () => {
-      this.cache.set(pluginId, kv)
-      await this.writeAll(pluginId, kv)
+      this.cache.set(pluginId, copy)
+      await this.writeAll(pluginId, copy)
     })
   }
 }

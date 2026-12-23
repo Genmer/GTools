@@ -9,6 +9,7 @@ const props = defineProps<{ manifests: PluginManifest[]; pasteThumb?: string | n
 const emit = defineEmits<{
   nav: [dir: 1 | -1, axis: 'x' | 'y']
   select: []
+  quickSelect: [index: number]
   exit: []
   settings: []
   detach: []
@@ -23,11 +24,8 @@ defineExpose({ focus: () => inputRef.value?.focus() })
 const activeManifest = computed(() => props.manifests.find((m) => m.id === router.activePluginId) ?? null)
 // 插件态输入框只承载参数（keyword 由胶囊表达），全局/设置态仍绑定完整 query
 const pluginRest = computed(() => restOf(router.query, props.manifests))
-// manifest 的 subInput 声明归 sdk 车道（尚未落地），先结构化读取，落地后此收窄仍兼容
-const subInputPlaceholder = computed(() => {
-  const m = activeManifest.value as (PluginManifest & { subInput?: { placeholder?: string } }) | null
-  return m?.subInput?.placeholder ?? '输入参数…'
-})
+// manifest 未声明 subInput 时留空，避免不消费顶栏参数的插件出现误导性「输入参数…」
+const subInputPlaceholder = computed(() => activeManifest.value?.subInput?.placeholder ?? '')
 
 function clearInput(): void {
   router.query = ''
@@ -154,6 +152,19 @@ function onKeydown(e: KeyboardEvent): void {
     emit('nav', action.dir, action.axis)
     return
   }
+  // 全局态 Cmd/Ctrl + 1~9 直达对应项
+  if (
+    router.mode === 'global' &&
+    (e.metaKey || e.ctrlKey) &&
+    !e.altKey &&
+    !e.shiftKey &&
+    e.key >= '1' &&
+    e.key <= '9'
+  ) {
+    e.preventDefault()
+    emit('quickSelect', Number(e.key) - 1)
+    return
+  }
   if (e.key === 'Enter' && router.mode === 'global') {
     e.preventDefault()
     emit('select')
@@ -209,7 +220,7 @@ function onKeydown(e: KeyboardEvent): void {
       <input
         ref="inputRef"
         :value="router.query"
-        :placeholder="router.mode === 'settings' ? '设置' : '搜索插件、工具，或输入插件关键字，或直接输入算式…'"
+        :placeholder="router.mode === 'settings' ? '搜索设置项、插件、快捷键…' : '搜索插件、工具，或输入插件关键字，或直接输入算式…'"
         @input="router.query = ($event.target as HTMLInputElement).value"
         @keydown="onKeydown"
         spellcheck="false"
@@ -251,7 +262,9 @@ function onKeydown(e: KeyboardEvent): void {
   gap: 10px;
   padding: 0 14px;
   height: 100%;
+  border: 1px solid var(--searchbox-border, transparent);
   border-radius: var(--r-pill);
+  box-shadow: var(--searchbox-shadow, none);
   background:
     linear-gradient(115deg, rgba(255, 255, 255, var(--glass-sheen)), rgba(255, 255, 255, 0) 46%),
     linear-gradient(var(--glass-bg), var(--glass-bg));

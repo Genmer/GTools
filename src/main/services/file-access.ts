@@ -34,7 +34,8 @@ export class PathGuard {
   private covers(root: string, p: string): boolean {
     const r = this.norm(root)
     const t = this.norm(p)
-    return t === r || t.startsWith(r + this.sep)
+    const prefix = r.endsWith(this.sep) ? r : r + this.sep
+    return t === r || t.startsWith(prefix)
   }
 
   grant(pluginId: string, resolvedPaths: string[]): void {
@@ -108,7 +109,7 @@ export class FileAccessService {
   }
 
   async read(pluginId: string, path: string, opts?: FsReadOptions): Promise<string> {
-    const p = this.check(path)
+    const p = await this.resolveReal(this.check(path))
     this.guard.assert(pluginId, p)
     if (opts?.encoding === 'base64') {
       const buf = await this.fs.readFile(p)
@@ -118,7 +119,7 @@ export class FileAccessService {
   }
 
   async write(pluginId: string, path: string, data: string, opts?: FsWriteOptions): Promise<void> {
-    const p = this.check(path)
+    const p = await this.resolveReal(this.check(path))
     this.guard.assert(pluginId, p)
     const buf = opts?.encoding === 'base64' ? Buffer.from(data, 'base64') : data
     if (opts?.createDir) await this.fs.mkdir(dirname(p), { recursive: true })
@@ -126,20 +127,20 @@ export class FileAccessService {
   }
 
   async rename(pluginId: string, from: string, to: string): Promise<void> {
-    const f = this.check(from)
-    const t = this.check(to)
+    const f = await this.resolveReal(this.check(from))
+    const t = await this.resolveReal(this.check(to))
     this.guard.assertRename(pluginId, f, t)
     await this.fs.rename(f, t)
   }
 
   async remove(pluginId: string, path: string): Promise<void> {
-    const p = this.check(path)
+    const p = await this.resolveReal(this.check(path))
     this.guard.assert(pluginId, p)
     await this.fs.rm(p, { recursive: true, force: true })
   }
 
   async stat(pluginId: string, path: string): Promise<FsStatResult | null> {
-    const p = this.check(path)
+    const p = await this.resolveReal(this.check(path))
     this.guard.assert(pluginId, p)
     try {
       const s = await this.fs.stat(p)
@@ -156,7 +157,7 @@ export class FileAccessService {
   }
 
   async list(pluginId: string, dir: string, opts?: FsListOptions): Promise<FsEntry[]> {
-    const p = this.check(dir)
+    const p = await this.resolveReal(this.check(dir))
     this.guard.assert(pluginId, p)
     const out: FsEntry[] = []
     if (opts?.recursive) {
@@ -186,10 +187,27 @@ export class FileAccessService {
   }
 
   async mkdir(pluginId: string, path: string): Promise<void> {
-    const p = this.check(path)
+    const p = await this.resolveReal(this.check(path))
     // 目标父目录须已授权（不允许在任意位置建目录）
     this.guard.assert(pluginId, dirname(p))
     await this.fs.mkdir(p, { recursive: true })
+  }
+
+  /** 解析真实路径：目标不存在时沿祖先向上找最近存在的目录做 realpath，防授权目录内 symlink 逃逸 */
+  private async resolveReal(p: string): Promise<string> {
+    const tail: string[] = []
+    let cur = p
+    for (;;) {
+      try {
+        const rp = await this.fs.realpath(cur)
+        return tail.length === 0 ? resolve(rp) : resolve(rp, ...tail.reverse())
+      } catch {
+        const parent = dirname(cur)
+        if (parent === cur) return p
+        tail.push(cur.slice(parent.length).replace(/^[\\/]+/, ''))
+        cur = parent
+      }
+    }
   }
 
   private async sizeOf(p: string): Promise<number> {

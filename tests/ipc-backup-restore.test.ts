@@ -50,7 +50,7 @@ vi.mock('../src/main/clipboard-flyout-window', () => ({
 vi.mock('../src/main/logo-skin', () => ({ applyAppLogoSkin: vi.fn(), logoIconPath: vi.fn(() => null) }))
 vi.mock('../src/main/tray', () => ({ createTray: vi.fn(), applyTraySkin: vi.fn(), destroyTray: vi.fn() }))
 
-import { ipcMain } from 'electron'
+import { globalShortcut, ipcMain } from 'electron'
 import { setupIpc } from '../src/main/services/ipc'
 import { AppLog } from '../src/main/services/app-log'
 import { applyThemeToWindow, getSearchWindow } from '../src/main/window'
@@ -345,5 +345,19 @@ describe('gtools:host backup:import 剪贴板记录面板跟随「剪贴板历�
     expect(store.settings.clipboardPanel.position).toBe('right')
     expect(history.setEnabled).toHaveBeenLastCalledWith(false)
     expect(setClipboardFlyoutPosition).toHaveBeenLastCalledWith('off')
+  })
+
+  it('导入的全局热键注册失败：中止导入且 settings 与 pluginStorage 均未被修改', async () => {
+    await writeBackup('bad-hotkey.gtools', {
+      hotkey: { darwin: 'Alt+K', win32: 'Ctrl+Alt+K' },
+      outlineWidth: 5
+    })
+    vi.mocked(globalShortcut.register).mockReturnValueOnce(false)
+    const { host, store, storage } = await boot({ hotkey: { darwin: 'Alt+Space', win32: 'Ctrl+Alt+Space' }, outlineWidth: 2 })
+    const r = await host(sender(), { api: 'backup:import' })
+    expect(r.ok).toBe(false)
+    expect(store.settings.hotkey.darwin).toBe('Alt+Space')
+    expect(store.settings.outlineWidth).toBe(2)
+    expect(storage.replaceAll).not.toHaveBeenCalled()
   })
 })

@@ -14,7 +14,8 @@ const manifest: PluginManifest = {
   source: 'builtin',
   entry: './index.vue',
   // 宿主推荐行（uTools over 风格）：任意非空查询压底推荐，命中文本经既有 query 通路注入
-  matchers: [{ type: 'text', label: '用聚合翻译翻译' }]
+  matchers: [{ type: 'text', label: '用聚合翻译翻译' }],
+  subInput: { placeholder: '输入要翻译的文本…' }
 }
 
 export default manifest

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type { PluginManifest } from '@sdk/manifest'
-import { rimFlowPeriodSeconds, type AppSettings } from '@sdk/settings'
+import { applyVisualSettings as applyVisualSettingsShared } from './visual-settings'
 import type { HostInitResult } from '../env'
 import { buildAppEntries, buildEntries } from '../core/entries'
 import { calc } from '../core/calc'
@@ -26,6 +26,7 @@ import {
   type EmptyTargetsInput
 } from '../core/empty-targets'
 import { applyDeepLink, parseDeepLink } from './deep-link'
+import type { AppSettings } from '@sdk/settings'
 import { fillAppInfo } from '../core/app-info'
 import { RIM_SEGMENTS_GRADIENT, RIM_SEGMENTS_RAINBOW } from './rim-ring-segments'
 import { enterPlugin, enterSettings, exitLevel, isSettingsEntry, resetForShow, restOf, router, syncMode } from './router'
@@ -38,7 +39,7 @@ import {
   reorderApps,
   type NativeAppItem
 } from './app-grid'
-import { buildRecentTiles, parseRecentRecords, pushRecent, type RecentRecord } from './recent-records'
+import { buildRecentTiles, parseRecentRecords, pushRecent, recentBoostMap, type RecentRecord } from './recent-records'
 import SearchBox from './SearchBox.vue'
 import ResultList from './ResultList.vue'
 import EmptyState from './EmptyState.vue'
@@ -73,6 +74,9 @@ const WIN_TX_MARGIN = 80
 
 const plugins = ref<PluginState[]>([])
 const settings = ref<AppSettings | null>(null)
+const appVersion = ref('')
+const loadIssues = ref<{ pluginId: string; message: string }[]>([])
+const externalDetected = ref<{ id: string; name: string }[]>([])
 const activeIndex = ref(0)
 const emptyIndex = ref(0)
 // 计算器复制失败 toast：失败不藏窗，结果留在结果区，回车即重试；1.8s 自动消失
@@ -111,16 +115,19 @@ const entries = computed(() => [
 const results = computed(() => {
   const q = router.query.trim()
   if (q === '') return entries.value.map((e) => ({ entry: e, score: 0 }))
+  const boost = recentBoostMap(recentRecords.value)
   const scored: { entry: (typeof entries.value)[number]; score: number }[] = []
   for (const e of entries.value) {
     const s = matchEntryBest(q, e)
-    if (s !== null) scored.push({ entry: e, score: s })
+    if (s === null) continue
+    const boostKey = e.kind === 'app' && e.appId ? `app:${e.appId}` : e.pluginId ? `plugin:${e.pluginId}:${e.commandId ?? '_main'}` : ''
+    scored.push({ entry: e, score: s + (boost.get(boostKey) ?? 0) })
   }
   scored.sort((a, b) => a.score - b.score)
   // 内联计算器合成词条置顶；无 pluginId，推荐区 keyword 路与词条池天然不沾
   const c = calc(q)
   if (c !== null) {
-    scored.unshift({ entry: { key: 'host:calc', kind: 'plugin', title: `= ${c}`, subtitle: 'Enter 复制', icon: '🧮' }, score: -1 })
+    scored.unshift({ entry: { key: 'host:calc', kind: 'plugin', title: `= ${c}`, subtitle: 'Enter 复制', icon: '🧮' }, score: -1000 })
   }
   return scored
 })
@@ -175,37 +182,26 @@ function toggleAppsExpanded(): void {
 // 拖入集（文件/图片推荐源）与常驻插件推送行；两者都只存内存，激活/清空输入/窗口隐藏时释放
 const dropFiles = ref<MatchFile[]>([])
 const hasDropImage = ref(false)
-// 主面板粘贴图片（uTools 式：粘贴→空态出「贴图」推荐→回车直贴）；贴图无文件路径，
-// 激活走 float-image 的 pin-clipboard 命令由插件自读剪贴板；缩略图只做输入框芯片展示
-const pasteImage = ref(false)
+// 贴图缩略图芯片（只做输入框芯片展示），粘贴图片时通过主进程读板刷新
 const pasteThumb = ref<string | null>(null)
 const pushedItems = ref<PushedItem[]>([])
 
 function releaseDrop(): void {
   dropFiles.value = []
   hasDropImage.value = false
-  pasteImage.value = false
   pasteThumb.value = null
 }
 
-function onDocPaste(e: ClipboardEvent): void {
-  const items = e.clipboardData?.items
-  if (!items) return
-  // 判定不依赖 DOM flavor 转换（mac 各 App 形状差异大：QQ 动图只有 uri 引用无 image 项），
-  // 一律主进程读板定夺；纯文本粘贴时 peek 返 null 自动无芯片
-  void refreshPasteThumb()
-}
-
 async function refreshPasteThumb(): Promise<void> {
+  if (!clipboardSuggestOn.value) return
   const r = await host('clipboard:peek-image')
   const data = r.ok ? ((r.data as { thumb: string } | null) ?? null) : null
-  pasteImage.value = data !== null
   pasteThumb.value = data?.thumb ?? null
 }
 
 function clearPaste(): void {
-  pasteImage.value = false
   pasteThumb.value = null
+  clipboardImage.value = null
 }
 
 // 常驻插件推送订阅（main-push）：plugin-event: 前缀已在 preload 白名单，on 返回退订函数。
@@ -527,9 +523,10 @@ function onDrop(e: DragEvent): void {
 }
 
 // 位图粘贴：伪文件名（Windows 给位图的 dt.files 名，如 image.png）写进输入框作可见反应，
-// 同时刷新「悬浮/保存成文件」动作行（query 非空时这两行在推荐区仍前置）；插件态只刷新不动参数框
+// 同时刷新「悬浮/保存成文件」动作行与缩略图芯片（query 非空时这两行在推荐区仍前置）；插件态只刷新不动参数框
 function onImagePaste(name?: string): void {
   refreshClipboardRecs()
+  void refreshPasteThumb()
   if (router.mode === 'global' && name && name !== '') router.query = name
 }
 
@@ -757,6 +754,15 @@ function onEnter(): void {
   onSelect(activeIndex.value)
 }
 
+function onQuickSelect(index: number): void {
+  if (router.query.trim() === '') {
+    const t = emptyTargets.value[index]
+    if (t) activateEmptyTarget(t)
+    return
+  }
+  onSelect(index)
+}
+
 function onEmptySelect(index: number): void {
   const t = emptyTargets.value[index]
   if (t) activateEmptyTarget(t)
@@ -872,44 +878,10 @@ function onRzDown(e: PointerEvent, axis: 'x' | 'y' | 'xy'): void {
 }
 
 function applyVisualSettings(s: AppSettings): void {
-  document.documentElement.dataset.theme = s.theme
-  // 玻璃主题自身即玻璃面板，透明属性强制开启（透明度滑杆仍调节玻璃密度）
-  document.documentElement.dataset.transparency = s.transparency.enabled || s.theme === 'glass' ? 'on' : 'off'
-  document.documentElement.dataset.blur = s.transparency.blur ? 'on' : 'off'
-  // 轮廓环总开关：关=伪元素环宽归零（黑/白线与七彩环共用 --rim-width）
-  document.documentElement.dataset.ring = s.outlineEnabled ? 'on' : 'off'
-  document.documentElement.style.setProperty('--tx', (s.transparency.opacity / 100).toFixed(2))
-  // (1-tx)³ 感知曲线：玻璃主题专用——滑杆低段陡增保证 0 档够白可读，高段维持清玻璃
-  document.documentElement.style.setProperty('--txp', Math.pow(1 - s.transparency.opacity / 100, 3).toFixed(4))
-
-  // 霜曲线 (glassFrost/100)^0.9 CSS calc 表达不了，JS 算好注入；旧载荷缺字段宽松回 45（与 DetachedHost/飞窗四点同公式）
-  const frostPct = s.transparency.glassFrost
-  const frost = typeof frostPct === 'number' && Number.isFinite(frostPct) ? Math.min(Math.max(frostPct, 0), 100) : 45
-  document.documentElement.style.setProperty('--frost', Math.pow(frost / 100, 0.9).toFixed(4))
-  // 自定义背景恒注入两 token（禁用/glass = none + 0，不清 token 防 IACVT）；独立窗/飞窗不做（F5）；
-  // 契约外补 dataUrl 非空守卫：未拉到时暂按关注入防 url(null)，refreshBackground 拉到后重应用
-  if (!isDetachedWindow.value && !isFlyoutWindow.value) {
-    const bg = s.background
-    const bgOn = bg?.enabled === true && s.theme !== 'glass' && bgDataUrl.value !== null
-    document.documentElement.style.setProperty(
-      '--wp-image',
-      bgOn && bgDataUrl.value ? `url("${bgDataUrl.value}")` : 'none'
-    )
-    document.documentElement.style.setProperty('--wp-dim', bgOn ? ((bg.dim / 100) * 0.85).toFixed(2) : '0')
-  }
-  // 霜曲线：(1-t)^0.9 幂次 CSS calc 表达不了，JS 算好注入（themes.css 玻璃块 blur 消费）
-  document.documentElement.style.setProperty('--txf', Math.pow(1 - s.transparency.opacity / 100, 0.9).toFixed(4))
-  // off 注入 0px 而非清内联——清后回落 CSS 竞争会被透明组特异性压过致环复活
-  document.documentElement.style.setProperty('--rim-width', s.outlineEnabled ? `${s.outlineWidth}px` : '0px')
-  if (s.outlineColor === 'auto') delete document.documentElement.dataset.rimColor
-  else document.documentElement.dataset.rimColor = s.outlineColor
-  // 自定义环色无条件注入（store sanitize 已保证合法 hex，未选中时仅闲置）
-  document.documentElement.style.setProperty('--rim-custom', s.outlineCustomColor)
-  // 流动周期由速度档位算出（36/s 秒）；settings-store 已夹 1..10，坏值公式内回退 12s
-  document.documentElement.style.setProperty('--rim-flow-period', `${rimFlowPeriodSeconds(s.outlineFlowSpeed)}s`)
-  // 流动开关与 rimColor 同步原子写入；关环置 off 消除 0 宽 border 的空帧动画开销
-  const rimFlow = (s.outlineColor === 'rainbow' || s.outlineColor === 'rainbow-gradient') && s.outlineEnabled
-  document.documentElement.dataset.rimFlow = rimFlow ? 'on' : 'off'
+  applyVisualSettingsShared(s, {
+    applyBackground: !isDetachedWindow.value && !isFlyoutWindow.value,
+    bgDataUrl: bgDataUrl.value
+  })
 }
 
 // 背景图 dataUrl（主窗专属拉取，F5）：选图/清除由主进程广播 settings-changed 回流后经 watch 重拉
@@ -930,24 +902,54 @@ watch(
   }
 )
 
-onMounted(async () => {
+function onWindowError(ev: ErrorEvent): void {
+  const d = ev.error ?? ev.message
+  const text = d instanceof Error ? `渲染层 error ${d.name}: ${d.message}` : `渲染层 error ${String(d)}`
+  void host('app-log:push', { level: 'error', text }).catch(() => {})
+}
 
+function onUnhandledRejection(ev: PromiseRejectionEvent): void {
+  const r = ev.reason
+  const text = r instanceof Error ? `渲染层 unhandledRejection ${r.name}: ${r.message}` : `渲染层 unhandledRejection ${String(r)}`
+  void host('app-log:push', { level: 'error', text }).catch(() => {})
+}
+
+function onVisibilityChange(): void {
+  if (document.visibilityState !== 'visible') {
+    // 隐私默认：推送与拖入集只在窗口可见会话内保留，隐藏即清（对齐 dropFiles 声明处注释）
+    pushedItems.value = []
+    releaseDrop()
+    // 主搜索态隐藏即清场：再唤起首帧即空态、高度同步就位，不再「旧内容闪换+二次 resize」；
+    // 插件/设置态不清（resetForShow 无 force 分支原样保留现场）
+    resetForShow()
+    return
+  }
+  // 唤起即 peek 不分模式：插件/设置态唤醒不读板的话，Esc 退回 global 空态后剪贴板推荐无源；
+  // detached 浮窗不渲染推荐 UI，读了白读，不扩大读取面
+  if (!isDetachedWindow.value) refreshClipboardRecs()
+  if (router.mode === 'global') {
+    pushedItems.value = []
+    resetForShow()
+    emptyIndex.value = 0
+    searchBox.value?.focus()
+    void loadApps()
+    void loadUtoolsEntries()
+  } else if (router.mode === 'plugin') {
+    pluginHost.value?.focusContent()
+  } else {
+    searchBox.value?.focus()
+  }
+}
+
+onMounted(async () => {
   // 深度链接初始化（#plugin=<id>&q=… / #demo=1 / #detached=true… / #clipboard-flyout=1），仅启动时生效
   const link = parseDeepLink(location.hash)
   isDetachedWindow.value = link?.isDetached === true
   isFlyoutWindow.value = link?.isFlyout === true
   if (!isFlyoutWindow.value) loadRecent()
   // 渲染层兜底错误上报主进程日志缓冲（尽力而为：独立窗被主进程拒绝/窗口濒死均忽略不抛）
-  window.addEventListener('error', (ev) => {
-    const d = ev.error ?? ev.message
-    const text = d instanceof Error ? `渲染层 error ${d.name}: ${d.message}` : `渲染层 error ${String(d)}`
-    void host('app-log:push', { level: 'error', text }).catch(() => {})
-  })
-  window.addEventListener('unhandledrejection', (ev) => {
-    const r = ev.reason
-    const text = r instanceof Error ? `渲染层 unhandledRejection ${r.name}: ${r.message}` : `渲染层 unhandledRejection ${String(r)}`
-    void host('app-log:push', { level: 'error', text }).catch(() => {})
-  })
+  window.addEventListener('error', onWindowError)
+  window.addEventListener('unhandledrejection', onUnhandledRejection)
 
   const r = await host('app:init')
   if (r.ok) {
@@ -961,6 +963,9 @@ onMounted(async () => {
     }
     plugins.value = init.plugins
     settings.value = init.settings
+    appVersion.value = init.version
+    loadIssues.value = init.loadIssues
+    externalDetected.value = init.externalDetected
     applyVisualSettings(init.settings)
     if (link?.demo) {
       // demo 态注入示例应用（截图场景），不走宿主 apps 通道；预置置顶示例使角标可核验
@@ -979,7 +984,7 @@ onMounted(async () => {
     // 首帧即探一次剪贴板图片/JSON（覆盖「已可见但未再经历 visibilitychange」的唤出）
     if (!isDetachedWindow.value) refreshClipboardRecs()
   }
-  window.gtools.on('settings-changed', (p) => {
+  const offSettings = window.gtools.on('settings-changed', (p) => {
     const wasSuggestOn = clipboardSuggestOn.value
     settings.value = p as AppSettings
     applyVisualSettings(p as AppSettings)
@@ -989,17 +994,21 @@ onMounted(async () => {
       else {
         clipboardImage.value = null
         clipboardJson.value = null
+        pasteThumb.value = null
       }
     }
   })
-  window.gtools.on('plugin-state-changed', (p) => {
+  if (offSettings) offFns.push(offSettings)
+  const offPluginState = window.gtools.on('plugin-state-changed', (p) => {
     const d = p as { id: string; enabled: boolean; plugins: PluginState[] }
     plugins.value = d.plugins
   })
-  window.gtools.on('host:open-settings', () => {
+  if (offPluginState) offFns.push(offPluginState)
+  const offOpenSettings = window.gtools.on('host:open-settings', () => {
     enterSettings()
     void nextTick(() => searchBox.value?.focus())
   })
+  if (offOpenSettings) offFns.push(offOpenSettings)
   // 常驻插件推送订阅初始建立（此后由 enabledManifests watch 随启用集合增减，Map 去重防重订阅）
   syncPushSubscriptions(enabledManifests.value)
   // 指令热键直达：主进程侧已先 showSearchWindow（P7 车道），渲染层只负责进入插件命令态；
@@ -1021,39 +1030,7 @@ onMounted(async () => {
     if (typeof d.pluginId === 'string' && d.pluginId !== '') activateEntry(d.pluginId, d.commandId, d.query)
   })
   if (offOpenPlugin) offFns.push(offOpenPlugin)
-  document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState !== 'visible') {
-      // 隐私默认：推送与拖入集只在窗口可见会话内保留，隐藏即清（对齐 dropFiles 声明处注释）
-      pushedItems.value = []
-      releaseDrop()
-      // 主搜索态隐藏即清场：再唤起首帧即空态、高度同步就位，不再「旧内容闪换+二次 resize」；
-      // 插件/设置态不清（resetForShow 无 force 分支原样保留现场）
-      resetForShow()
-      return
-    }
-    // 唤起即 peek 不分模式：插件/设置态唤醒不读板的话，Esc 退回 global 空态后剪贴板推荐无源；
-    // peek 内部已有 clipboardSuggest 开关与敏感过滤，隐私语义不变（单次读取、隐藏即清、仅存内存）。
-    // detached 浮窗不渲染推荐 UI，读了白读，不扩大读取面
-    if (!isDetachedWindow.value) void refreshClipboardRecs()
-    if (router.mode === 'global') {
-      // resetForShow 的推送清理点（router-core 不持有推送态，外壳侧同步清）
-      pushedItems.value = []
-      resetForShow()
-      emptyIndex.value = 0
-      searchBox.value?.focus()
-      // 重新唤起时低成本刷新（宿主内存缓存命中即回），顺带收敛 TTL 过期与新装应用
-      void loadApps()
-      // 覆盖「拷入新 uTools 插件目录后重唤启动器」的词条刷新
-      void loadUtoolsEntries()
-      // 剪贴板探测：呼出即刷新「悬浮/保存成文件」「JSON 编辑器」动作行（仅全局态；插件态不打扰）
-      refreshClipboardRecs()
-    } else if (router.mode === 'plugin') {
-      // 插件/设置态唤醒保留现场：焦点交回插件内容区首个输入控件
-      pluginHost.value?.focusContent()
-    } else {
-      searchBox.value?.focus()
-    }
-  })
+  document.addEventListener('visibilitychange', onVisibilityChange)
   window.addEventListener('keydown', onWindowKeydown)
   if (isDetachedWindow.value) return
   searchBox.value?.focus()
@@ -1063,7 +1040,9 @@ onBeforeUnmount(() => {
   if (calcCopyTimer !== undefined) clearTimeout(calcCopyTimer)
   if (clipboardRecTimer !== undefined) clearTimeout(clipboardRecTimer)
   window.removeEventListener('keydown', onWindowKeydown)
-  document.removeEventListener('paste', onDocPaste)
+  window.removeEventListener('error', onWindowError)
+  window.removeEventListener('unhandledrejection', onUnhandledRejection)
+  document.removeEventListener('visibilitychange', onVisibilityChange)
   for (const off of pushOffs.values()) off()
   for (const off of offFns) off()
 })
@@ -1102,6 +1081,7 @@ onBeforeUnmount(() => {
         :paste-thumb="pasteThumb"
         @nav="onNav"
         @select="onEnter"
+        @quick-select="onQuickSelect"
         @exit="onExitFromSearchBox"
         @settings="toggleSettings"
         @detach="detachActivePlugin"
@@ -1149,7 +1129,16 @@ onBeforeUnmount(() => {
           @hover="(i: number) => (activeIndex = i)"
           @resize="onContentResize"
         />
-        <SettingsPage v-else :settings="settings" :plugins="plugins" />
+        <SettingsPage
+          v-else
+          :settings="settings"
+          :plugins="plugins"
+          :search-query="router.query"
+          :app-version="appVersion"
+          :load-issues="loadIssues"
+          :external-detected="externalDetected"
+          @clear-search="router.query = ''"
+        />
       </main>
       <!-- 设置页保留底部快捷键提示与返回入口；全局搜索与空态均贴底收尾（对齐 uTools） -->
       <footer v-if="router.mode === 'settings'" class="footbar">
@@ -1185,19 +1174,16 @@ onBeforeUnmount(() => {
   display: flex;
   flex-direction: column;
 
-  /* 1px 边框本就存在（原 transparent）：glass 下上色成深勾边（--panel-edge），其余主题不变 */
-  border: 1px solid var(--panel-edge, transparent);
+  border: 1px solid transparent;
   overflow: hidden;
-  /* 全工程唯一投影，只挂窗口根（系统 DWM 影为主，此值为兜底轮廓）；
-     --panel-halo = glass 白环外侧深勾边（其余主题 none），须挂面板自身——环伪元素的
-     spread 影会被 overflow:hidden 裁剪 */
-  box-shadow: var(--panel-halo, none), var(--window-ring, none), var(--shadow-window);
+  /* 全工程唯一投影，只挂窗口根（系统 DWM 影为主，此值为兜底轮廓） */
+  box-shadow: var(--window-ring, none), var(--shadow-window);
   /* 只铺 padding-box：受光边绝不能走 border-box 层——透明窗 shell 是半透明白，
      border-box 渐变会透过它漏满整窗，即终审实测的 75-80% 白纱；窗缘受光全部由
      --window-ring 的 inset shadow 承担（分主题定义）。上层 115deg sheen 高光随磨砂度渐显；
      纱罩+图片层插栈最前（自定义背景），同样全 padding-box */
   background:
-    linear-gradient(rgb(var(--wp-veil) / var(--wp-dim)), rgb(var(--wp-veil) / var(--wp-dim))) padding-box,
+    linear-gradient(rgb(var(--wp-veil, 255 255 255) / var(--wp-dim, 0)), rgb(var(--wp-veil, 255 255 255) / var(--wp-dim, 0))) padding-box,
     var(--wp-image) center / cover no-repeat padding-box,
     linear-gradient(115deg, rgba(255, 255, 255, var(--glass-sheen)), rgba(255, 255, 255, 0) 46%) padding-box,
     linear-gradient(var(--bg-shell), var(--bg-shell)) padding-box;
@@ -1280,7 +1266,7 @@ html[data-wintx='1'][data-transparency='on'][data-blur='on'] .app {
   background:
     url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='140' height='140'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='2'/%3E%3C/filter%3E%3Crect width='140' height='140' filter='url(%23n)' opacity='0.05'/%3E%3C/svg%3E")
       padding-box,
-    linear-gradient(rgb(var(--wp-veil) / var(--wp-dim)), rgb(var(--wp-veil) / var(--wp-dim))) padding-box,
+    linear-gradient(rgb(var(--wp-veil, 255 255 255) / var(--wp-dim, 0)), rgb(var(--wp-veil, 255 255 255) / var(--wp-dim, 0))) padding-box,
     var(--wp-image) center / cover no-repeat padding-box,
     linear-gradient(115deg, rgba(255, 255, 255, var(--glass-sheen)), rgba(255, 255, 255, 0) 46%) padding-box,
     linear-gradient(var(--bg-shell), var(--bg-shell)) padding-box;

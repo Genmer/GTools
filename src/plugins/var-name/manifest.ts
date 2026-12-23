@@ -12,7 +12,8 @@ const manifest: PluginManifest = {
   activation: 'trigger',
   permissions: ['apis:translate', 'clipboard:read', 'clipboard:write', 'storage'],
   source: 'builtin',
-  entry: './index.vue'
+  entry: './index.vue',
+  subInput: { placeholder: '输入变量描述（中/英文）…' }
 }
 
 export default manifest

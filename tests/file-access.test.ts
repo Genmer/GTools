@@ -181,4 +181,23 @@ describe('FileAccessService', () => {
     expect(fs.rmCalls).toEqual([join(ROOT, 'd', 'sub')])
     await expect(svc.remove('p', resolve('/tmp/elsewhere'))).rejects.toThrow(/未授权/)
   })
+
+  it('符号链接逃逸拦截：授权目录内 symlink 指向外部时 read/write/remove/rename 均抛未授权', async () => {
+    const fs = fakeFs({ [join(ROOT, 'd', 'link.txt')]: 'secret' })
+    const outside = resolve('/tmp/outside-secret.txt')
+    fs.realpath = async (p: string) => (p === join(ROOT, 'd', 'link.txt') ? outside : p)
+    const svc = new FileAccessService(fs)
+    await svc.grant('p', [join(ROOT, 'd')])
+    await expect(svc.read('p', join(ROOT, 'd', 'link.txt'))).rejects.toThrow(/未授权/)
+    await expect(svc.write('p', join(ROOT, 'd', 'link.txt'), 'x')).rejects.toThrow(/未授权/)
+    await expect(svc.remove('p', join(ROOT, 'd', 'link.txt'))).rejects.toThrow(/未授权/)
+    await expect(svc.rename('p', join(ROOT, 'd', 'link.txt'), join(ROOT, 'd', 'new.txt'))).rejects.toThrow(/重命名|未授权/)
+  })
+
+  it('PathGuard 根路径边界：root 为 / 时子路径均命中', () => {
+    const g = new PathGuard('/', false)
+    g.grant('p', ['/'])
+    expect(g.canAccess('p', '/')).toBe(true)
+    expect(g.canAccess('p', '/tmp/a.txt')).toBe(true)
+  })
 })

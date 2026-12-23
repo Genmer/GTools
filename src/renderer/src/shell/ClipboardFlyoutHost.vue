@@ -2,6 +2,7 @@
 import { onBeforeUnmount, onMounted, ref } from 'vue'
 import ClipboardHistoryPanel, { type ClipHistoryItem } from './ClipboardHistoryPanel.vue'
 import { host } from '../core/host-bridge'
+import { applyDetachedThemePayload, type DetachedThemePayload } from './visual-settings'
 
 // 剪贴板飞窗（Win+V 式）：窗口创建与锚定在主进程，本组件只承担卡片渲染与面板数据流；
 // 主窗外壳副作用不进本窗（App.vue isFlyoutWindow 分流），主题/透明经 detached:theme 同步
@@ -50,25 +51,10 @@ onMounted(() => {
   void refresh()
   // 主题/透明变化主进程只广播到本窗口（settings-changed 只发主窗），用专用事件同步；
   // transparency 宽松读取保持两侧改动解耦（blur 字段旧载荷缺省视为开，glassFrost 缺省回 45）
-  window.gtools.on('detached:theme', (p) => {
-    const d = p as {
-      theme?: string
-      transparency?: { enabled: boolean; opacity: number; blur?: boolean; glassFrost?: number }
-    }
-    if (typeof d?.theme === 'string') document.documentElement.dataset.theme = d.theme
-    if (d?.transparency) {
-      document.documentElement.dataset.transparency = d.transparency.enabled ? 'on' : 'off'
-      document.documentElement.dataset.blur = d.transparency.blur !== false ? 'on' : 'off'
-      // --frost 与主窗 applyVisualSettings 同公式（四点同 commit 纪律）
-      const t = d.transparency.opacity / 100
-      document.documentElement.style.setProperty('--tx', t.toFixed(2))
-      document.documentElement.style.setProperty('--txp', Math.pow(1 - t, 3).toFixed(4))
-      const frostPct = d.transparency.glassFrost
-      const frost =
-        typeof frostPct === 'number' && Number.isFinite(frostPct) ? Math.min(Math.max(frostPct, 0), 100) : 45
-      document.documentElement.style.setProperty('--frost', Math.pow(frost / 100, 0.9).toFixed(4))
-    }
+  const offTheme = window.gtools.on('detached:theme', (p) => {
+    applyDetachedThemePayload(p as DetachedThemePayload)
   })
+  if (offTheme) offs.push(offTheme)
   document.addEventListener('visibilitychange', onVisible)
 })
 

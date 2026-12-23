@@ -595,7 +595,6 @@ async function onCopyPath(): Promise<void> {
 <template>
   <div class="json-editor">
     <div class="toolbar">
-      <span class="name">{{ ctx.manifest.icon }} JSON 编辑器</span>
       <span v-if="demoMode" class="demo-badge" title="当前展示稳定示例数据（deep-link demo 态，编辑不落盘）">
         示例数据
       </span>
@@ -608,13 +607,13 @@ async function onCopyPath(): Promise<void> {
       <button class="btn" title="整文恰为单个 JSON 字符串字面量时还原其内容" @click="onUnescapeJson">去转义</button>
       <button class="btn" title="把 \uXXXX 转义还原为字符（代理对合并）" @click="onDecodeUnicode">U→中</button>
       <button class="btn" title="查找（Ctrl+F，Enter/Shift+Enter 跳转，Esc 关闭）" @click="openSearch">搜索</button>
-      <button class="btn" title="折叠全部对象/数组节点（Ctrl+Alt+[）" @click="onFoldAll">全部折叠</button>
-      <button class="btn" title="展开全部已折叠节点（Ctrl+Alt+]）" @click="onUnfoldAll">全部展开</button>
+      <button class="btn" title="折叠全部对象/数组节点（Ctrl+Alt+[）" @click="onFoldAll">折叠</button>
+      <button class="btn" title="展开全部已折叠节点（Ctrl+Alt+]）" @click="onUnfoldAll">展开</button>
       <button class="btn" @click="onClear">清空</button>
       <span class="spacer"></span>
       <span class="tip" :title="tip">{{ tip }}</span>
       <button class="btn" :disabled="text === ''" @click="onCopy">复制</button>
-      <button class="btn" @click="loadSample">载入示例</button>
+      <button class="btn" @click="loadSample">示例</button>
     </div>
 
     <div v-if="searchOpen" class="searchbar">
@@ -693,16 +692,9 @@ async function onCopyPath(): Promise<void> {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: var(--sp-2);
+  gap: 6px;
   row-gap: var(--sp-1);
-  min-height: 40px;
-}
-.name {
-  color: var(--fg);
-  font-size: var(--fs-title);
-  font-weight: 600;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  white-space: nowrap;
+  min-height: 32px;
 }
 .demo-badge {
   flex: none;
@@ -716,8 +708,8 @@ async function onCopyPath(): Promise<void> {
 }
 .btn {
   flex: none;
-  height: 32px;
-  padding: 0 14px;
+  height: 28px;
+  padding: 0 10px;
   border: 1px solid var(--border);
   border-radius: var(--r-md);
   background: transparent;

@@ -133,3 +133,11 @@ html[data-wintx='1'] #app:has(> .detached) {  padding: 0;
 .switch input:focus-visible + span::before {
   box-shadow: 0 0 0 2px var(--accent-dim);
 }
+
+button:focus-visible,
+select:focus-visible,
+input[type='range']:focus-visible,
+[role='button']:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}

@@ -80,3 +80,14 @@ export function buildRecentTiles(
   if (opts.demo) for (let i = 0; i < Math.min(DEMO_RECENT_COUNT, DEMO_APPS.length); i++) pushApp(DEMO_APPS[i].id)
   return out.slice(0, RECENT_MAX)
 }
+
+/** 近期使用加权：返回 entry 关联键（pluginId:commandId / app:appId）到分值偏移（-50..-10，不越过 matcher 500 档差） */
+export function recentBoostMap(records: readonly RecentRecord[]): Map<string, number> {
+  const map = new Map<string, number>()
+  for (let i = 0; i < records.length; i++) {
+    const r = records[i]
+    const key = r.kind === 'app' ? `app:${r.appId}` : `plugin:${r.pluginId}:${r.commandId ?? '_main'}`
+    if (!map.has(key)) map.set(key, -Math.max(10, 50 - i * 5))
+  }
+  return map
+}

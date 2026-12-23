@@ -22,9 +22,20 @@ import BackgroundPreview from './BackgroundPreview.vue'
 import HotkeyRecorder from './HotkeyRecorder.vue'
 import { warningsOf } from './settings-warnings'
 
-const props = defineProps<{ settings: AppSettings | null; plugins: { manifest: PluginManifest; enabled: boolean }[] }>()
+const props = defineProps<{
+  settings: AppSettings | null
+  plugins: { manifest: PluginManifest; enabled: boolean }[]
+  searchQuery?: string
+  appVersion?: string
+  loadIssues?: { pluginId: string; message: string }[]
+  externalDetected?: { id: string; name: string }[]
+}>()
+const emit = defineEmits<{ clearSearch: [] }>()
 
 const opError = ref<string | null>(null)
+function clearOpError(): void {
+  opError.value = null
+}
 
 // ---- 分区导航（外壳 UI 状态走 localStorage，照 App.vue RECENT_KEY 模式，零 IPC）----
 type SectionId = 'general' | 'appearance' | 'hotkeys' | 'plugins' | 'data' | 'logs' | 'about'
@@ -81,16 +92,19 @@ const panelPositionDesc = computed(() =>
 )
 
 async function setClipboardPanel(position: ClipboardPanelPosition): Promise<void> {
+  clearOpError()
   const r = await host('settings:set', { clipboardPanel: { position } })
   if (!r.ok) opError.value = r.error ?? '保存失败'
 }
 
 async function setTheme(theme: ThemeName): Promise<void> {
+  clearOpError()
   const r = await host('settings:set', { theme })
   if (!r.ok) opError.value = r.error ?? '保存失败'
 }
 
 async function setTransparency(patch: Partial<TransparencySettings>): Promise<void> {
+  clearOpError()
   const r = await host('settings:set', { transparency: patch })
   if (!r.ok) opError.value = r.error ?? '保存失败'
 }
@@ -125,12 +139,14 @@ watch(
 )
 
 async function setBackground(patch: Partial<BackgroundSettings>): Promise<void> {
+  clearOpError()
   const r = await host('settings:set', { background: patch })
   if (!r.ok) opError.value = r.error ?? '保存失败'
 }
 
 async function chooseBackground(): Promise<void> {
   if (bgBusy.value) return
+  clearOpError()
   bgBusy.value = true
   try {
     const r = await host('background:choose')
@@ -141,16 +157,19 @@ async function chooseBackground(): Promise<void> {
 }
 
 async function clearBackground(): Promise<void> {
+  clearOpError()
   const r = await host('background:clear')
   if (!r.ok) opError.value = r.error ?? '清除失败'
 }
 
 async function setLaunchAtLogin(enabled: boolean): Promise<void> {
+  clearOpError()
   const r = await host('settings:set', { launchAtLogin: enabled })
   if (!r.ok) opError.value = r.error ?? '保存失败'
 }
 
 async function setBehavior(field: 'clipboardSuggest' | 'hideOnBlur' | 'outlineEnabled', enabled: boolean): Promise<void> {
+  clearOpError()
   const r = await host('settings:set', { [field]: enabled })
   if (!r.ok) opError.value = r.error ?? '保存失败'
 }
@@ -189,19 +208,71 @@ const rimFlowActive = computed(
   () => props.settings?.outlineColor === 'rainbow' || props.settings?.outlineColor === 'rainbow-gradient'
 )
 
-// 外部插件（userData/plugins/）宿主只做清单校验与检测提示，不提供启用/安装入口；仅设置态挂载时取一次
-const loadIssues = ref<{ pluginId: string; message: string }[]>([])
-const externalDetected = ref<{ id: string; name: string }[]>([])
-const appVersion = ref('')
+// 外部插件与版本信息优先复用 App.vue 的 app:init 缓存，独立挂载未传 props 时才兜底拉取
+const fallbackLoadIssues = ref<{ pluginId: string; message: string }[]>([])
+const fallbackExternalDetected = ref<{ id: string; name: string }[]>([])
+const fallbackAppVersion = ref('')
+const loadIssues = computed(() => props.loadIssues ?? fallbackLoadIssues.value)
+const externalDetected = computed(() => props.externalDetected ?? fallbackExternalDetected.value)
+const appVersion = computed(() => props.appVersion ?? fallbackAppVersion.value)
 
 onMounted(async () => {
+  if (props.appVersion !== undefined && props.loadIssues !== undefined && props.externalDetected !== undefined) return
   const r = await host('app:init')
   if (!r.ok) return
   const d = r.data as HostInitResult
-  appVersion.value = d.version
-  loadIssues.value = d.loadIssues
-  externalDetected.value = d.externalDetected
+  fallbackAppVersion.value = d.version
+  fallbackLoadIssues.value = d.loadIssues
+  fallbackExternalDetected.value = d.externalDetected
 })
+
+interface SettingsSearchEntry {
+  sectionId: SectionId
+  sectionTitle: string
+  title: string
+  keywords: string
+}
+const SETTINGS_SEARCH_INDEX: SettingsSearchEntry[] = [
+  { sectionId: 'general', sectionTitle: '通用', title: '开机自动启动', keywords: 'launch login 自启 开机' },
+  { sectionId: 'general', sectionTitle: '通用', title: '失焦自动隐藏', keywords: 'blur hide 隐藏 失焦' },
+  { sectionId: 'general', sectionTitle: '通用', title: '剪贴板记录面板位置', keywords: 'clipboard panel 剪贴板 面板 左侧 右侧 下方' },
+  { sectionId: 'general', sectionTitle: '通用', title: '剪贴板推荐', keywords: 'clipboard suggest 推荐 json 图片' },
+  { sectionId: 'appearance', sectionTitle: '外观', title: '主题', keywords: 'theme 白色 黑色 玻璃 light dark glass' },
+  { sectionId: 'appearance', sectionTitle: '外观', title: '轮廓线与流动速度', keywords: 'outline rim border 边框 七彩 渐变 宽度 颜色 自定义' },
+  { sectionId: 'appearance', sectionTitle: '外观', title: '应用图标（Logo 底色）', keywords: 'logo icon 图标 黑底 白底 托盘' },
+  { sectionId: 'appearance', sectionTitle: '外观', title: '透明效果 / 透明度 / 磨砂度 / 实时模糊', keywords: 'transparency opacity blur frost 透明 磨砂 毛玻璃 亚克力' },
+  { sectionId: 'appearance', sectionTitle: '外观', title: '自定义背景 / 纱罩浓度', keywords: 'background wallpaper 壁纸 背景 图片 纱罩' },
+  { sectionId: 'hotkeys', sectionTitle: '快捷键', title: '全局快捷键', keywords: 'hotkey shortcut 唤起 快捷键 热键' },
+  { sectionId: 'hotkeys', sectionTitle: '快捷键', title: '指令快捷键', keywords: 'command hotkey 指令 插件 热键' },
+  { sectionId: 'plugins', sectionTitle: '插件', title: '已安装插件管理', keywords: 'plugin 启用 禁用 插件' },
+  { sectionId: 'data', sectionTitle: '数据与服务', title: '翻译与 AI 服务配置', keywords: 'api translate ai openai deepL 百度 有道 代理 密钥 key' },
+  { sectionId: 'data', sectionTitle: '数据与服务', title: '备份与恢复', keywords: 'backup export import 备份 导出 导入 迁移' },
+  { sectionId: 'logs', sectionTitle: '日志', title: '应用运行日志', keywords: 'log console 日志 终端 白底 黑底' },
+  { sectionId: 'about', sectionTitle: '关于', title: '版本信息与检查更新', keywords: 'about update version 关于 更新 下载 版本' }
+]
+const settingsQuery = computed(() => (props.searchQuery ?? '').trim().toLowerCase())
+const isSearching = computed(() => settingsQuery.value !== '')
+const matchedSettings = computed(() => {
+  const q = settingsQuery.value
+  if (q === '') return []
+  return SETTINGS_SEARCH_INDEX.filter(
+    (item) =>
+      item.title.toLowerCase().includes(q) ||
+      item.sectionTitle.toLowerCase().includes(q) ||
+      item.keywords.toLowerCase().includes(q)
+  )
+})
+const matchedPlugins = computed(() => {
+  const q = settingsQuery.value
+  if (q === '') return []
+  return props.plugins.filter(
+    (p) => p.manifest.name.toLowerCase().includes(q) || p.manifest.id.toLowerCase().includes(q)
+  )
+})
+function jumpToSection(id: SectionId): void {
+  sectionId.value = id
+  emit('clearSearch')
+}
 
 const globalHotkeyWarnings = ref<string[]>([])
 const commandHotkeyWarnings = ref<string[]>([])
@@ -458,7 +529,40 @@ onBeforeUnmount(() => {
 
     <!-- 滚动面板类名必须保留 .settings：base.css 悬浮滚动条与 App.vue 顶栏溶解条按它匹配 -->
     <div class="settings">
-      <template v-if="sectionId === 'general'">
+      <template v-if="isSearching">
+        <h2 class="page-title">搜索「{{ props.searchQuery?.trim() }}」</h2>
+        <div v-if="matchedSettings.length > 0" class="group">
+          <div class="group-title">设置项</div>
+          <button
+            v-for="item in matchedSettings"
+            :key="`${item.sectionId}:${item.title}`"
+            class="row hover-row search-hit-row"
+            @click="jumpToSection(item.sectionId)"
+          >
+            <span class="name">{{ item.title }}</span>
+            <span class="row-right desc">{{ item.sectionTitle }}</span>
+          </button>
+        </div>
+        <div v-if="matchedPlugins.length > 0" class="group">
+          <div class="group-title">插件</div>
+          <div v-for="p in matchedPlugins" :key="p.manifest.id" class="row hover-row plugin-row">
+            <span class="icon">{{ p.manifest.icon }}</span>
+            <div class="row-main">
+              <span class="name">{{ p.manifest.name }}</span>
+              <span class="desc">{{ p.manifest.id }} · v{{ p.manifest.version }}</span>
+            </div>
+            <label class="switch">
+              <input type="checkbox" :checked="p.enabled" @change="togglePlugin($event, p.manifest.id)" />
+              <span>{{ p.enabled ? '已启用' : '已禁用' }}</span>
+            </label>
+          </div>
+        </div>
+        <p v-if="matchedSettings.length === 0 && matchedPlugins.length === 0" class="desc empty-hint">
+          未找到匹配的设置项或插件
+        </p>
+      </template>
+
+      <template v-else-if="sectionId === 'general'">
         <h2 class="page-title">通用</h2>
         <div class="group">
           <div class="group-title">启动与行为</div>
@@ -653,7 +757,7 @@ onBeforeUnmount(() => {
             <div class="row">
               <div class="row-main">
                 <span class="name">透明效果</span>
-                <span class="desc">所有主题可开：面板半透明透出桌面，模糊开走系统实时磨砂（Win11 亚克力 / macOS vibrancy）</span>
+                <span class="desc">所有主题可开：面板半透明透出桌面，模糊开走实时磨砂（Win11 亚克力 / macOS 实时毛玻璃）</span>
               </div>
               <label class="switch">
                 <input
@@ -699,7 +803,13 @@ onBeforeUnmount(() => {
             <div class="row">
               <div class="row-main">
                 <span class="name">实时模糊</span>
-                <span class="desc">亚克力/毛玻璃实时演算；关闭后仅保留透明着色（无模糊需重启完全生效）</span>
+                <span class="desc">
+                  {{
+                    platform === 'darwin'
+                      ? '实时毛玻璃模糊；关闭后仅保留透明着色'
+                      : '亚克力实时演算；关闭后仅保留透明着色（切换需重建窗口生效）'
+                  }}
+                </span>
               </div>
               <label class="switch">
                 <input
@@ -899,19 +1009,65 @@ onBeforeUnmount(() => {
 
       <!-- KeepAlive 须常驻在分区条件分支链之外：包在 v-else 分支内会随分支一起卸载、缓存失效；内部 v-if 切换才走缓存保态 -->
       <KeepAlive>
-        <AboutSection v-if="sectionId === 'about'" :app-version="appVersion" />
+        <AboutSection v-if="!isSearching && sectionId === 'about'" :app-version="appVersion" />
       </KeepAlive>
+    </div>
 
-      <p v-if="opError" class="error">{{ opError }}</p>
+    <div v-if="opError" class="op-error-toast" role="alert">
+      <span class="op-error-msg">{{ opError }}</span>
+      <button class="op-error-close" title="关闭提示" @click="clearOpError">×</button>
     </div>
   </div>
 </template>
 
 <style scoped>
 .settings-page {
+  position: relative;
   display: flex;
   height: 100%;
   background: var(--bg-content);
+}
+.search-hit-row {
+  width: 100%;
+  border: none;
+  background: transparent;
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.op-error-toast {
+  position: absolute;
+  top: 72px;
+  right: var(--sp-4);
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  max-width: min(460px, calc(100% - 200px));
+  padding: 6px 12px;
+  border: 1px solid var(--danger);
+  border-radius: var(--r-md);
+  background: var(--bg-raised);
+  color: var(--danger);
+  font-size: var(--fs-sub);
+  box-shadow: var(--shadow-window);
+}
+.op-error-msg {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.op-error-close {
+  flex: none;
+  padding: 0 2px;
+  border: none;
+  background: transparent;
+  color: var(--fg-dim);
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+}
+.op-error-close:hover {
+  color: var(--fg);
 }
 /* 侧边栏不做 backdrop-filter：.settings 滚动面板自带 mask，后代玻璃会断 backdrop 采样链（玻璃纪律） */
 .settings-nav {

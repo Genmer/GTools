@@ -282,16 +282,22 @@ describe('themes.css：瓷实化材质（接触影贴底 / hairline 环 / 兜底
     expect(bare).not.toContain('#f2f3f5')
   })
 
-  it('兜底字面与新默认同步：tx 0.15 / txp 0.6141 / txf 0.8639，旧 0.55/0.0911/0.4874 兜底全清', () => {
+  it('兜底字面与新默认同步：tx 0.15 / txp 0.6141 / frost 0.4874，旧 0.55/0.0911/--txf 兜底全清', () => {
     expect(bare).toContain('var(--tx, 0.15)')
     expect(bare).toContain('var(--txp, 0.6141)')
-    expect(bare).toContain('var(--txf, 0.8639)')
+    expect(bare).toContain('var(--frost, 0.4874)')
     expect(bare).not.toContain('var(--tx, 0.55)')
     expect(bare).not.toContain('var(--txp, 0.0911)')
-    expect(bare).not.toContain('var(--txf, 0.4874)')
+    expect(bare).not.toContain('--txf')
     // 静态计数守卫：36 处兜底是全量替换动作，仅存性断言抓不住「漏改多数、仅剩一处新值」的假绿
     expect((bare.match(/var\(--tx, 0\.15\)/g) ?? []).length).toBe(25)
     expect((bare.match(/var\(--txp, 0\.6141\)/g) ?? []).length).toBe(8)
-    expect((bare.match(/var\(--txf, 0\.8639\)/g) ?? []).length).toBe(1)
+    expect((bare.match(/var\(--frost, 0\.4874\)/g) ?? []).length).toBe(1)
+  })
+
+  it('三主题块均定义 --wp-veil（防 .app background 触发 IACVT 整条失效）', () => {
+    for (const sel of [":root,\nhtml[data-theme='light']", "html[data-theme='dark']", "html[data-theme='glass']"]) {
+      expect(blockOf(sel), sel).toMatch(/--wp-veil:\s*\d+\s+\d+\s+\d+;/)
+    }
   })
 })

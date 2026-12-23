@@ -3,7 +3,10 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type { SearchEntry } from '../core/matcher'
 import { highlightSegments } from '../core/highlight'
 import type { RecItem } from '../core/recommend'
+import { appInfo } from '../core/app-info'
 import { tileColorClass } from './app-grid'
+
+const quickHint = computed(() => (appInfo.platform === 'darwin' ? 'Enter 打开 · ⌘1-9 快选' : 'Enter 打开 · Ctrl+1-9 快选'))
 
 const props = defineProps<{
   items: { entry: SearchEntry; score: number }[]
@@ -174,6 +177,7 @@ onBeforeUnmount(() => {
       <span class="detail-title">{{ activeInfo.title }}</span>
       <span v-if="activeInfo.subtitle" class="detail-sep">·</span>
       <span v-if="activeInfo.subtitle" class="detail-sub">{{ activeInfo.subtitle }}</span>
+      <span class="detail-hint">{{ quickHint }}</span>
     </div>
   </div>
 </template>
@@ -307,9 +311,18 @@ onBeforeUnmount(() => {
   opacity: 0.5;
 }
 .detail-sub {
+  flex: 1;
+  min-width: 0;
   color: var(--fg-dim);
   overflow: hidden;
   text-overflow: ellipsis;
+}
+.detail-hint {
+  flex: none;
+  margin-left: auto;
+  color: var(--fg-dim);
+  opacity: 0.7;
+  font-size: 10px;
 }
 .empty {
   height: 100%;

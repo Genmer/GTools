@@ -235,6 +235,7 @@ describe('gtools:host update:*', () => {
 
   it('update:open 非法 target 拒绝且不触 openExternal', async () => {
     const { host, openExternal } = await boot()
+    withFakeWindow()
     const r = await host(sender(), { api: 'update:open', payload: { target: 'https://evil.example.com' } })
     expect(r).toEqual({ ok: false, error: 'target 必须是 repo/release/download' })
     expect(openExternal).not.toHaveBeenCalled()
@@ -242,12 +243,21 @@ describe('gtools:host update:*', () => {
 
   it('update:open 未检查更新（无缓存）时拒绝', async () => {
     const { host } = await boot()
+    withFakeWindow()
     const r = await host(sender(), { api: 'update:open', payload: { target: 'download' } })
     expect(r).toEqual({ ok: false, error: '请先检查更新' })
   })
 
+  it('update:open 非主搜索窗口 sender 被守卫拒绝', async () => {
+    const { host, openExternal } = await boot()
+    const r = await host(sender(), { api: 'update:open', payload: { target: 'repo' } })
+    expect(r).toEqual({ ok: false, error: '仅主搜索窗口可调用' })
+    expect(openExternal).not.toHaveBeenCalled()
+  })
+
   it('update:open repo 打开仓库页；check 后 download 打开平台资产直链', async () => {
     const { host, openExternal } = await boot()
+    withFakeWindow()
     const repo = await host(sender(), { api: 'update:open', payload: { target: 'repo' } })
     expect(repo.ok).toBe(true)
     expect(openExternal).toHaveBeenCalledWith('https://github.com/Genmer/GTools')
@@ -267,6 +277,7 @@ describe('gtools:host update:*', () => {
         assets: [{ name: 'GTools-9.9.9.dmg', browser_download_url: 'https://evil.example.com/dmg' }]
       })
     }))
+    withFakeWindow()
     await host(sender(), { api: 'update:check' })
     const r = await host(sender(), { api: 'update:open', payload: { target: 'download' } })
     expect(r.ok).toBe(false)

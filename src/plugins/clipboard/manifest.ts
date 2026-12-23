@@ -12,7 +12,8 @@ const manifest: PluginManifest = {
   permissions: ['clipboard:read', 'clipboard:write', 'storage'],
   source: 'builtin',
   entry: './index.vue',
-  backend: './backend/index.ts'
+  backend: './backend/index.ts',
+  subInput: { placeholder: '筛选剪贴板历史…' }
 }
 
 export default manifest

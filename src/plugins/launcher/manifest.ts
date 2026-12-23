@@ -12,7 +12,8 @@ const manifest: PluginManifest = {
   permissions: ['shell:open', 'storage', 'notification', 'window:hide'],
   source: 'builtin',
   entry: './index.vue',
-  backend: './backend/index.ts'
+  backend: './backend/index.ts',
+  subInput: { placeholder: '搜索本机应用…' }
 }
 
 export default manifest

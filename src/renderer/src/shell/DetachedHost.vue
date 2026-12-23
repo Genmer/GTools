@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import type { PluginManifest } from '@sdk/manifest'
-import { rimFlowPeriodSeconds, sanitizeOutlineCustomColor } from '@sdk/settings'
+import { applyDetachedThemePayload, type DetachedThemePayload } from './visual-settings'
 import { appInfo } from '../core/app-info'
 import { host } from '../core/host-bridge'
 import { router } from './router'
@@ -30,6 +30,7 @@ function closeWindow(): void {
 // 两阶段关窗：主进程先 hide 并发 detached:flush，这里广播草稿冲刷（插件监听 gtools:flush-drafts
 // 落盘并经 detail.track 上报 promise），等冲刷真完成再 ACK 真关；ACK 命中主进程 flushing 分支直接销毁
 let offFlush: (() => void) | undefined
+let offTheme: (() => void) | undefined
 
 // 独立窗口只有插件态，Esc 即关窗（主窗的 Esc 逐级退出逻辑不适用）
 function onKeydown(e: KeyboardEvent): void {
@@ -55,50 +56,14 @@ onMounted(() => {
   })
   // 主题/透明变化主进程只广播到本窗口（settings-changed 只发主窗），用专用事件同步；
   // transparency/outline 宽松读取保持两侧改动解耦（blur 字段旧载荷缺省视为开）
-  window.gtools.on('detached:theme', (p) => {
-    const d = p as {
-      theme?: string
-      transparency?: { enabled: boolean; opacity: number; blur?: boolean; glassFrost?: number }
-      outline?: { enabled: boolean; width: number; color: string; customColor?: string; flowSpeed?: number }
-    }
-    if (typeof d?.theme === 'string') document.documentElement.dataset.theme = d.theme
-    if (d?.transparency) {
-      document.documentElement.dataset.transparency = d.transparency.enabled ? 'on' : 'off'
-      document.documentElement.dataset.blur = d.transparency.blur !== false ? 'on' : 'off'
-      // 独立窗不走 App.vue 的 applyVisualSettings，感知曲线 token 需在此对主窗同公式注入；
-      // --frost 旧载荷缺字段宽松回 45（与 App.vue/飞窗四点同公式）
-      const t = d.transparency.opacity / 100
-      document.documentElement.style.setProperty('--tx', t.toFixed(2))
-      document.documentElement.style.setProperty('--txp', Math.pow(1 - t, 3).toFixed(4))
-      const frostPct = d.transparency.glassFrost
-      const frost =
-        typeof frostPct === 'number' && Number.isFinite(frostPct) ? Math.min(Math.max(frostPct, 0), 100) : 45
-      document.documentElement.style.setProperty('--frost', Math.pow(frost / 100, 0.9).toFixed(4))
-    }
-    if (d?.outline) {
-      // 同主窗：off 注 0px 内联防回落 CSS 被透明组特异性压过；width 坏值回退 3
-      const w = typeof d.outline.width === 'number' && Number.isFinite(d.outline.width) ? d.outline.width : 3
-      document.documentElement.dataset.ring = d.outline.enabled ? 'on' : 'off'
-      document.documentElement.style.setProperty('--rim-width', d.outline.enabled ? `${w}px` : '0px')
-      if (d.outline.color === 'auto') delete document.documentElement.dataset.rimColor
-      else if (d.outline.color === 'white' || d.outline.color === 'black' || d.outline.color === 'rainbow' || d.outline.color === 'rainbow-gradient' || d.outline.color === 'custom') {
-        document.documentElement.dataset.rimColor = d.outline.color
-      }
-      if (d.outline.color === 'custom') {
-        const hex = sanitizeOutlineCustomColor(d.outline.customColor)
-        if (hex) document.documentElement.style.setProperty('--rim-custom', hex)
-      }
-      // 流动周期：载荷缺省/坏值时公式内回退 12s（同 App.vue 公式，两窗不漂移）
-      document.documentElement.style.setProperty('--rim-flow-period', `${rimFlowPeriodSeconds(d.outline.flowSpeed)}s`)
-      // 同 App.vue applyVisualSettings：流动与 rimColor 原子同步，关环置 off 消除空帧动画
-      const rimFlow = (d.outline.color === 'rainbow' || d.outline.color === 'rainbow-gradient') && d.outline.enabled
-      document.documentElement.dataset.rimFlow = rimFlow ? 'on' : 'off'
-    }
+  offTheme = window.gtools.on('detached:theme', (p) => {
+    applyDetachedThemePayload(p as DetachedThemePayload, { withOutline: true })
   })
 })
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', onKeydown)
   offFlush?.()
+  offTheme?.()
 })
 </script>
 
@@ -157,12 +122,10 @@ onBeforeUnmount(() => {
   overflow: hidden;
   /* 同 .app 圆角分治：透明窗系统裁圆角，CSS 画同半径弧防方角环被啃角；不透明窗交 OS 裁 */
   border-radius: 0;
-  /* 与 .app 同构：1px 边框 glass 下上色深勾边（--panel-edge） */
-  border: 1px solid var(--panel-edge, transparent);
+  border: 1px solid transparent;
   /* 全工程唯一投影只挂窗口根；与主窗 .app 同款 padding-box 背景（sheen 高光层 + tint 层）：
-     受光边走 --window-ring inset shadow，border-box 渐变会透过半透明 tint 漏满整窗（白纱根因）；
-     --panel-halo 同 .app：glass 深勾边挂面板自身防 overflow 裁剪 */
-  box-shadow: var(--panel-halo, none), var(--window-ring, none), var(--shadow-window);
+     受光边走 --window-ring inset shadow，border-box 渐变会透过半透明 tint 漏满整窗（白纱根因） */
+  box-shadow: var(--window-ring, none), var(--shadow-window);
   background:
     linear-gradient(115deg, rgba(255, 255, 255, var(--glass-sheen)), rgba(255, 255, 255, 0) 46%) padding-box,
     linear-gradient(var(--bg-shell), var(--bg-shell)) padding-box;
