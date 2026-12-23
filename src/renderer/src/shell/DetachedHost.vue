@@ -122,7 +122,6 @@ onBeforeUnmount(() => {
   overflow: hidden;
   /* 同 .app 圆角分治：透明窗系统裁圆角，CSS 画同半径弧防方角环被啃角；不透明窗交 OS 裁 */
   border-radius: 0;
-  border: 1px solid transparent;
   /* 全工程唯一投影只挂窗口根；与主窗 .app 同款 padding-box 背景（sheen 高光层 + tint 层）：
      受光边走 --window-ring inset shadow，border-box 渐变会透过半透明 tint 漏满整窗（白纱根因） */
   box-shadow: var(--window-ring, none), var(--shadow-window);

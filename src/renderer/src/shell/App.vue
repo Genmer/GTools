@@ -1174,7 +1174,6 @@ onBeforeUnmount(() => {
   display: flex;
   flex-direction: column;
 
-  border: 1px solid transparent;
   overflow: hidden;
   /* 全工程唯一投影，只挂窗口根（系统 DWM 影为主，此值为兜底轮廓） */
   box-shadow: var(--window-ring, none), var(--shadow-window);
