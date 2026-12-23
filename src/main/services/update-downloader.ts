@@ -9,6 +9,8 @@ export interface UpdateDownloadSnapshot {
   fileName: string | null
   installerPath: string | null // 仅 state==='downloaded' 非空
   error: string | null // 仅 failed 非空，中文
+  /** HTTP 404：当前平台安装包尚未上传（CI 仍在打包） */
+  assetNotReady?: boolean
 }
 
 export interface StreamFetchResponse {
@@ -43,6 +45,8 @@ const PROGRESS_MIN_INTERVAL_MS = 200
 const STALL_ERROR = '下载停滞（30 秒无数据），请重试'
 
 const fmtMB = (bytes: number): string => `${(bytes / MB).toFixed(1)} MB`
+const platformLabel = (platform: string): string =>
+  platform === 'darwin' ? 'macOS' : platform === 'win32' ? 'Windows' : platform
 
 /** 文件名黑名单：空段 / 路径分隔符 / 上跳段 / 控制字符（解码后可能引入 %2F 形态的斜杠，须对解码值再验一遍） */
 function invalidFileName(name: string): boolean {
@@ -99,6 +103,7 @@ export function createUpdateDownloader(deps: {
   let fileName: string | null = null
   let installerPath: string | null = null
   let error: string | null = null
+  let assetNotReady = false
   let completedUrl: string | null = null // state==='downloaded' 时的来源 URL，同 URL 幂等复用
   // 会话代次：新会话开启、cancel、终态落定均自增；旧协程跨 await 后凭 gen 失效，不再写状态/磁盘
   let generation = 0
@@ -133,7 +138,8 @@ export function createUpdateDownloader(deps: {
     speedBps: computeSpeed(),
     fileName,
     installerPath,
-    error
+    error,
+    ...(assetNotReady ? { assetNotReady: true } : {})
   })
 
   // 节流：≥200ms、进度百分比跳变 ≥1%、或总字节数从未知变已知（首知 Content-Length 也是新信息）才推；终态走 emit(true) 绕过
@@ -179,10 +185,11 @@ export function createUpdateDownloader(deps: {
     if (p !== null && gen === generation) await deps.fs.rm(p, { force: true }).catch(() => {})
   }
 
-  const toFailed = (message: string): { ok: false; error: string } => {
+  const toFailed = (message: string, notReady = false): { ok: false; error: string } => {
     generation++ // 终态落定即作废本会话代次，残余协程（stall 回调/consume 链）不得再写状态
     state = 'failed'
     error = message
+    assetNotReady = notReady
     installerPath = null
     completedUrl = null
     disarmStallTimer()
@@ -254,6 +261,7 @@ export function createUpdateDownloader(deps: {
     totalBytes = null
     installerPath = null
     error = null
+    assetNotReady = false
     completedUrl = null
     stallAbortMessage = null // 上个会话的停滞标记不带入本会话
     samples = [{ t: now(), b: 0 }]
@@ -305,6 +313,9 @@ export function createUpdateDownloader(deps: {
       return staleReturn()
     }
     if (!response.ok || response.status < 200 || response.status >= 300) {
+      if (response.status === 404) {
+        return toFailed(`当前系统（${platformLabel(deps.platform)}）安装包正在打包，请稍后重试`, true)
+      }
       return toFailed(`下载失败（HTTP ${response.status}）`)
     }
     res = response
@@ -410,6 +421,7 @@ export function createUpdateDownloader(deps: {
     fileName = null
     installerPath = null
     error = null
+    assetNotReady = false
     completedUrl = null
     samples = []
     disarmStallTimer()

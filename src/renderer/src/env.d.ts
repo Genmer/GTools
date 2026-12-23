@@ -20,6 +20,7 @@ export interface UpdateDownloadSnapshot {
   fileName: string | null
   installerPath: string | null
   error: string | null
+  assetNotReady?: boolean
 }
 
 export interface GtoolsBridge {

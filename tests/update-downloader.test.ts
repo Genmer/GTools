@@ -442,9 +442,9 @@ describe('update-downloader 完整性与空内容', () => {
     expect(env.fs.rm).toContain(join(DIR, 'GTools.Setup.9.9.9.exe.part'))
   })
 
-  it('HTTP 非 2xx：不开 .part 即 failed', async () => {
+  it('HTTP 非 2xx（非 404）：不开 .part 即 failed 且不标 assetNotReady', async () => {
     const fsEnv = makeFs()
-    const stream = makeStream([1], { status: 404 })
+    const stream = makeStream([1], { status: 500 })
     const clock = makeClock()
     const dl = createUpdateDownloader({
       fetchStream: stream.fetchStream,
@@ -455,8 +455,49 @@ describe('update-downloader 完整性与空内容', () => {
       schedule: clock.schedule
     })
     const r = await dl.start(WIN_URL)
-    expect(r).toEqual({ ok: false, error: '下载失败（HTTP 404）' })
+    expect(r).toEqual({ ok: false, error: '下载失败（HTTP 500）' })
+    expect(dl.status().assetNotReady).toBeUndefined()
     expect(fsEnv.sinks).toEqual([])
+  })
+
+  it('HTTP 404：标记 assetNotReady 并按平台提示正在打包（macOS / Windows）；重试成功或 cancel 后清除', async () => {
+    for (const [platform, label, url] of [
+      ['darwin', 'macOS', MAC_URL],
+      ['win32', 'Windows', WIN_URL]
+    ] as const) {
+      const fsEnv = makeFs()
+      const stream404 = makeStream([1], { status: 404 })
+      const clock = makeClock()
+      const dl = createUpdateDownloader({
+        fetchStream: stream404.fetchStream,
+        fs: fsEnv.fs,
+        dir: DIR,
+        platform,
+        now: clock.now,
+        schedule: clock.schedule
+      })
+      const r = await dl.start(url)
+      expect(r).toEqual({ ok: false, error: `当前系统（${label}）安装包正在打包，请稍后重试` })
+      expect(dl.status().assetNotReady).toBe(true)
+      expect(fsEnv.sinks).toEqual([])
+    }
+
+    const fsEnv = makeFs()
+    let calls = 0
+    const dl = createUpdateDownloader({
+      fetchStream: async () => {
+        calls++
+        return calls === 1 ? makeStream([1], { status: 404 }).fetchStream() : makeStream([4]).fetchStream()
+      },
+      fs: fsEnv.fs,
+      dir: DIR,
+      platform: 'darwin'
+    })
+    expect((await dl.start(MAC_URL)).ok).toBe(false)
+    expect(dl.status().assetNotReady).toBe(true)
+    const retry = await dl.start(MAC_URL)
+    expect(retry.ok).toBe(true)
+    expect(dl.status().assetNotReady).toBeUndefined()
   })
 })
 
