@@ -212,27 +212,23 @@ function letterOf(name: string): string {
             @mouseenter="emit('hover', clipCount + recentTiles.length + i)"
             @click="emit('select', clipCount + recentTiles.length + i)"
           >
-            <span v-if="pinnedSet.has(a.id)" class="pin-badge" title="已置顶">
-              <svg viewBox="0 0 24 24" width="8" height="8" aria-hidden="true">
+            <span v-if="isImg(a.icon)" class="tile"><img :src="a.icon" alt="" /></span>
+            <span v-else class="tile" :class="tileColorClass(a.id)">{{ letterOf(a.name) }}</span>
+            <span class="app-name">{{ a.name }}</span>
+            <button
+              class="pin-btn"
+              :class="{ pinned: pinnedSet.has(a.id) }"
+              :title="pinnedSet.has(a.id) ? '取消置顶' : '置顶'"
+              @mousedown.stop
+              @click.stop="emit('appPin', a.id)"
+            >
+              <svg viewBox="0 0 24 24" width="10" height="10" aria-hidden="true">
                 <path
                   fill="currentColor"
                   d="M16 9V4h1c.55 0 1-.45 1-1s-.45-1-1-1H7c-.55 0-1 .45-1 1s.45 1 1 1h1v5c0 1.66-1.34 3-3 3v2h5.97v7l1 1 1-1v-7H19v-2c-1.66 0-3-1.34-3-3z"
                 />
               </svg>
-            </span>
-            <span v-if="isImg(a.icon)" class="tile"><img :src="a.icon" alt="" /></span>
-            <span v-else class="tile" :class="tileColorClass(a.id)">{{ letterOf(a.name) }}</span>
-            <span class="app-name">{{ a.name }}</span>
-            <span class="cell-actions" @click.stop @mousedown.stop>
-              <button :title="pinnedSet.has(a.id) ? '取消置顶' : '置顶'" @click="emit('appPin', a.id)">
-                <svg viewBox="0 0 24 24" width="12" height="12" aria-hidden="true">
-                  <path
-                    fill="currentColor"
-                    d="M16 9V4h1c.55 0 1-.45 1-1s-.45-1-1-1H7c-.55 0-1 .45-1 1s.45 1 1 1h1v5c0 1.66-1.34 3-3 3v2h5.97v7l1 1 1-1v-7H19v-2c-1.66 0-3-1.34-3-3z"
-                  />
-                </svg>
-              </button>
-            </span>
+            </button>
           </div>
           <!-- 抽屉开关格：折叠态在第二行末「展开」，展开态在全部应用后「收起」 -->
           <div
@@ -475,51 +471,39 @@ function letterOf(name: string): string {
   text-align: center;
   line-height: 1.3;
 }
-.pin-badge {
-  position: absolute;
-  top: 1px;
-  left: 1px;
-  width: 14px;
-  height: 14px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  border-radius: 50%;
-  background: var(--accent);
-  color: var(--on-accent);
-}
-.cell-actions {
+.pin-btn {
   position: absolute;
   top: 2px;
   right: 2px;
+  width: 18px;
+  height: 18px;
   display: none;
-  gap: 2px;
-  padding: 2px;
-  border-radius: var(--r-sm);
-  /* 弹层实底厚背板 + 1px hairline 勾边，无投影 */
-  background: var(--bg-content);
-  border: 1px solid var(--border);
-}
-.app-cell:hover .cell-actions,
-.app-cell.active .cell-actions {
-  display: flex;
-}
-.cell-actions button {
-  display: flex;
   align-items: center;
   justify-content: center;
-  width: 20px;
-  height: 20px;
   padding: 0;
-  border: none;
-  border-radius: calc(var(--r-sm) - 2px); /* 同轴圆角：外半径 − 弹层内边距 2px */
-  background: transparent;
+  border: 1px solid var(--border);
+  border-radius: 50%;
+  background: var(--bg-content);
   color: var(--fg-dim);
   cursor: pointer;
 }
-.cell-actions button:hover {
+.app-cell:hover .pin-btn,
+.app-cell.active .pin-btn,
+.pin-btn.pinned {
+  display: flex;
+}
+.pin-btn:hover {
   color: var(--fg);
   background: var(--hover);
+}
+.pin-btn.pinned {
+  background: var(--accent);
+  border-color: transparent;
+  color: var(--on-accent);
+}
+.pin-btn.pinned:hover {
+  background: color-mix(in srgb, var(--accent) 82%, var(--fg));
+  color: var(--on-accent);
 }
 .app-hint {
   display: flex;
