@@ -38,11 +38,68 @@ const emit = defineEmits<{
   hover: [index: number]
   appOpen: [id: string]
   appPin: [id: string]
+  appReorder: [fromId: string, toId: string]
+  recentPin: [tile: RecentTile]
+  recentReorder: [fromKey: string, toKey: string]
   toggleApps: []
   refreshApps: []
   retryOpen: []
   resize: [height: number]
 }>()
+
+type PinDragScope = 'recent' | 'app'
+interface PinDragItem {
+  scope: PinDragScope
+  key: string
+}
+const PIN_DRAG_MIME = 'application/x-gtools-pin'
+const dragSource = ref<PinDragItem | null>(null)
+const dropTarget = ref<PinDragItem | null>(null)
+
+function clearDrag(): void {
+  dragSource.value = null
+  dropTarget.value = null
+}
+
+function onPinDragStart(e: DragEvent, scope: PinDragScope, key: string, pinned: boolean): void {
+  if (!pinned) {
+    e.preventDefault()
+    return
+  }
+  dragSource.value = { scope, key }
+  dropTarget.value = null
+  if (e.dataTransfer) {
+    e.dataTransfer.effectAllowed = 'move'
+    e.dataTransfer.setData(PIN_DRAG_MIME, `${scope}:${key}`)
+  }
+}
+
+function isValidPinDrop(scope: PinDragScope, key: string, pinned: boolean): boolean {
+  return pinned && dragSource.value !== null && dragSource.value.scope === scope && dragSource.value.key !== key
+}
+
+function onPinDragOver(e: DragEvent, scope: PinDragScope, key: string, pinned: boolean): void {
+  if (!dragSource.value) return
+  if (!isValidPinDrop(scope, key, pinned)) {
+    if (dropTarget.value?.scope === scope && dropTarget.value?.key === key) dropTarget.value = null
+    return
+  }
+  e.preventDefault()
+  e.stopPropagation()
+  if (e.dataTransfer) e.dataTransfer.dropEffect = 'move'
+  dropTarget.value = { scope, key }
+}
+
+function onPinDrop(e: DragEvent, scope: PinDragScope, key: string, pinned: boolean): void {
+  const src = dragSource.value
+  if (!src) return
+  e.preventDefault()
+  e.stopPropagation()
+  clearDrag()
+  if (!pinned || src.scope !== scope || src.key === key) return
+  if (scope === 'recent') emit('recentReorder', src.key, key)
+  else emit('appReorder', src.key, key)
+}
 
 const rootEl = ref<HTMLElement | null>(null)
 const pinnedSet = computed(() => new Set(props.pinnedIds))
@@ -167,18 +224,42 @@ function letterOf(name: string): string {
             v-for="(t, i) in recentTiles"
             :key="t.key"
             class="app-cell"
-            :class="{ active: clipCount + i === activeIndex }"
+            :class="{
+              active: clipCount + i === activeIndex,
+              pinned: t.pinned === true,
+              'is-dragging': dragSource?.scope === 'recent' && dragSource?.key === t.key,
+              'is-drop-target': dropTarget?.scope === 'recent' && dropTarget?.key === t.key
+            }"
             :data-idx="clipCount + i"
-            :title="t.title"
+            :title="t.pinned ? `${t.title}（拖动调整顺序）` : t.title"
+            :draggable="t.pinned === true"
             role="button"
             tabindex="-1"
             @mouseenter="emit('hover', clipCount + i)"
             @click="emit('select', clipCount + i)"
+            @dragstart="onPinDragStart($event, 'recent', t.key, t.pinned === true)"
+            @dragover="onPinDragOver($event, 'recent', t.key, t.pinned === true)"
+            @drop="onPinDrop($event, 'recent', t.key, t.pinned === true)"
+            @dragend="clearDrag"
           >
-            <span v-if="isImg(t.icon)" class="tile"><img :src="t.icon" alt="" /></span>
+            <span v-if="isImg(t.icon)" class="tile"><img :src="t.icon" alt="" draggable="false" /></span>
             <span v-else-if="t.icon" class="tile emoji">{{ t.icon }}</span>
             <span v-else class="tile" :class="tileColorClass(t.appId ?? t.key)">{{ letterOf(t.title) }}</span>
             <span class="app-name">{{ t.title }}</span>
+            <button
+              class="pin-btn"
+              :class="{ pinned: t.pinned === true }"
+              :title="t.pinned ? '取消置顶' : '置顶'"
+              @mousedown.stop
+              @click.stop="emit('recentPin', t)"
+            >
+              <svg viewBox="0 0 24 24" width="10" height="10" aria-hidden="true">
+                <path
+                  fill="currentColor"
+                  d="M16 9V4h1c.55 0 1-.45 1-1s-.45-1-1-1H7c-.55 0-1 .45-1 1s.45 1 1 1h1v5c0 1.66-1.34 3-3 3v2h5.97v7l1 1 1-1v-7H19v-2c-1.66 0-3-1.34-3-3z"
+                />
+              </svg>
+            </button>
           </div>
         </div>
       </section>
@@ -205,14 +286,25 @@ function letterOf(name: string): string {
             v-for="(a, i) in apps"
             :key="a.id"
             class="app-cell"
-            :class="{ active: clipCount + recentTiles.length + i === activeIndex }"
+            :class="{
+              active: clipCount + recentTiles.length + i === activeIndex,
+              pinned: pinnedSet.has(a.id),
+              'is-dragging': dragSource?.scope === 'app' && dragSource?.key === a.id,
+              'is-drop-target': dropTarget?.scope === 'app' && dropTarget?.key === a.id
+            }"
             :data-idx="clipCount + recentTiles.length + i"
+            :title="pinnedSet.has(a.id) ? `${a.name}（拖动调整顺序）` : a.name"
+            :draggable="pinnedSet.has(a.id)"
             role="button"
             tabindex="-1"
             @mouseenter="emit('hover', clipCount + recentTiles.length + i)"
             @click="emit('select', clipCount + recentTiles.length + i)"
+            @dragstart="onPinDragStart($event, 'app', a.id, pinnedSet.has(a.id))"
+            @dragover="onPinDragOver($event, 'app', a.id, pinnedSet.has(a.id))"
+            @drop="onPinDrop($event, 'app', a.id, pinnedSet.has(a.id))"
+            @dragend="clearDrag"
           >
-            <span v-if="isImg(a.icon)" class="tile"><img :src="a.icon" alt="" /></span>
+            <span v-if="isImg(a.icon)" class="tile"><img :src="a.icon" alt="" draggable="false" /></span>
             <span v-else class="tile" :class="tileColorClass(a.id)">{{ letterOf(a.name) }}</span>
             <span class="app-name">{{ a.name }}</span>
             <button
@@ -504,6 +596,18 @@ function letterOf(name: string): string {
 .pin-btn.pinned:hover {
   background: color-mix(in srgb, var(--accent) 82%, var(--fg));
   color: var(--on-accent);
+}
+.app-cell.pinned {
+  cursor: grab;
+}
+.app-cell.is-dragging {
+  opacity: 0.45;
+  transform: scale(0.95);
+  cursor: grabbing;
+}
+.app-cell.is-drop-target {
+  background: var(--accent-dim);
+  box-shadow: inset 0 0 0 1.5px var(--accent);
 }
 .app-hint {
   display: flex;

@@ -364,6 +364,26 @@ export class NativeAppsService {
     return [...this.pinned]
   }
 
+  /** 按传入顺序重排已置顶 id；忽略未置顶项，并兜底保留未列出的已置顶项防误删 */
+  async reorderPins(ids: readonly string[]): Promise<string[]> {
+    await this.ensurePins()
+    const current = this.pinned!
+    const currentSet = new Set(current)
+    const seen = new Set<string>()
+    const next: string[] = []
+    for (const id of ids) {
+      if (typeof id !== 'string' || id === '' || !currentSet.has(id) || seen.has(id)) continue
+      seen.add(id)
+      next.push(id)
+    }
+    for (const id of current) {
+      if (!seen.has(id)) next.push(id)
+    }
+    this.pinned = next
+    await this.persistPins()
+    return [...this.pinned]
+  }
+
   private async ensurePins(): Promise<void> {
     if (this.pinned !== null) return
     let ids: string[] = []

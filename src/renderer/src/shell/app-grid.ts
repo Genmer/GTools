@@ -64,6 +64,18 @@ export function reorderApps<T extends { id: string }>(apps: T[], pinned: readonl
   })
 }
 
+/** 置顶列表拖拽重排：把 fromId 移到 toId 所在下标，兼容左右拖动，返回新数组 */
+export function reorderPinnedIds(pinned: readonly string[], fromId: string, toId: string): string[] {
+  if (fromId === toId) return [...pinned]
+  const fromIdx = pinned.indexOf(fromId)
+  const toIdx = pinned.indexOf(toId)
+  if (fromIdx === -1 || toIdx === -1) return [...pinned]
+  const next = [...pinned]
+  const [moved] = next.splice(fromIdx, 1)
+  next.splice(toIdx, 0, moved)
+  return next
+}
+
 const TILE_COLORS = ['blue', 'green', 'amber', 'rose', 'violet', 'teal'] as const
 
 /** 无图标应用的字母块配色：按稳定 hash 六色轮换（对应 themes.css --tile-*） */
@@ -116,4 +128,5 @@ export interface RecentTile {
   appId?: string
   pluginId?: string
   commandId?: string
+  pinned?: boolean
 }

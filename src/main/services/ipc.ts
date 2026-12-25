@@ -532,6 +532,13 @@ export function setupIpc(deps: {
           const pinned = req.api === 'apps:pin' ? await deps.nativeApps.pin(id) : await deps.nativeApps.unpin(id)
           return { ok: true, data: pinned }
         }
+        case 'apps:reorder-pins': {
+          if (!isSearchWindowSender(e)) return { ok: false, error: '仅主搜索窗口可调用' }
+          const rawIds = (req.payload as { ids?: unknown } | null)?.ids
+          if (!Array.isArray(rawIds)) return { ok: false, error: '缺少置顶排序数组' }
+          const ids = rawIds.filter((x): x is string => typeof x === 'string' && x !== '')
+          return { ok: true, data: await deps.nativeApps.reorderPins(ids) }
+        }
         case 'clipboard:peek': {
           if (!isSearchWindowSender(e)) return { ok: false, error: '仅主搜索窗口可调用' }
           if (!settings.settings.clipboardSuggest) return { ok: false, error: '剪贴板推荐已关闭' }

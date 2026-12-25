@@ -37,9 +37,20 @@ import {
   parseAppsSnapshot,
   parsePinnedIds,
   reorderApps,
-  type NativeAppItem
+  reorderPinnedIds,
+  type NativeAppItem,
+  type RecentTile
 } from './app-grid'
-import { buildRecentTiles, parseRecentRecords, pushRecent, recentBoostMap, type RecentRecord } from './recent-records'
+import {
+  buildRecentTiles,
+  parsePinnedRecents,
+  parseRecentRecords,
+  pushRecent,
+  recentBoostMap,
+  reorderPinnedRecents,
+  togglePinnedRecent,
+  type RecentRecord
+} from './recent-records'
 import SearchBox from './SearchBox.vue'
 import ResultList from './ResultList.vue'
 import EmptyState from './EmptyState.vue'
@@ -66,6 +77,7 @@ interface RecentRow {
 
 // 最近使用属外壳 UI 状态（非插件数据），走 localStorage 不动设置与插件存储协议
 const RECENT_KEY = 'gtools:recent-entries'
+const PINNED_RECENT_KEY = 'gtools:pinned-recents'
 const APP_GRID_COLS = 9
 // 全局态兜底窗口高度（内容口径，与主进程 CONTENT_H 对齐）；空态高度由 EmptyState 实测内容上报（§1.5）
 const WINDOW_NORMAL_H = 560
@@ -85,6 +97,7 @@ let calcCopyTimer: ReturnType<typeof setTimeout> | undefined
 const searchBox = ref<InstanceType<typeof SearchBox> | null>(null)
 const pluginHost = ref<InstanceType<typeof PluginViewHost> | null>(null)
 const recentRecords = ref<RecentRecord[]>([])
+const pinnedRecents = ref<RecentRecord[]>([])
 // 独立窗口分流：#detached=true 深链时只渲染轻量宿主，不渲染主窗外壳
 const isDetachedWindow = ref(false)
 // 剪贴板飞窗分流：#clipboard-flyout=1 深链时只渲染剪贴板卡片（主窗外壳副作用整体跳过，F23）
@@ -162,9 +175,14 @@ const recentRows = computed<RecentRow[]>(() => {
   return rows
 })
 
-// appsMode 空态的最近行：插件与应用按时间混合去重（记录已按新→旧存）；应用须仍在本机列表里
+// appsMode 空态的最近行：已置顶项按置顶序前置，再按时间追加近期记录；应用须仍在本机列表里
 const recentTiles = computed(() =>
-  buildRecentTiles(recentRecords.value, { manifests: enabledManifests.value, apps: apps.value, demo: isDemo.value })
+  buildRecentTiles(recentRecords.value, {
+    manifests: enabledManifests.value,
+    apps: apps.value,
+    pinned: pinnedRecents.value,
+    demo: isDemo.value
+  })
 )
 
 // 扫描期间也用新布局（面板 + 加载占位），仅枚举为空/失败回退旧网格
@@ -593,6 +611,7 @@ async function toggleAppPin(appId: string): Promise<void> {
 
 function loadRecent(): void {
   recentRecords.value = parseRecentRecords(localStorage.getItem(RECENT_KEY))
+  pinnedRecents.value = parsePinnedRecents(localStorage.getItem(PINNED_RECENT_KEY))
 }
 
 function persistRecent(): void {
@@ -600,6 +619,53 @@ function persistRecent(): void {
     localStorage.setItem(RECENT_KEY, JSON.stringify(recentRecords.value))
   } catch {
     // 存不进去只影响下次启动的最近列表，静默降级
+  }
+}
+
+function persistPinnedRecents(): void {
+  try {
+    localStorage.setItem(PINNED_RECENT_KEY, JSON.stringify(pinnedRecents.value))
+  } catch {
+    // 同最近记录，静默降级
+  }
+}
+
+function toggleRecentPin(tile: RecentTile): void {
+  const target: RecentRecord | null =
+    tile.kind === 'app' && tile.appId
+      ? { kind: 'app', appId: tile.appId, at: Date.now() }
+      : tile.kind === 'plugin' && tile.pluginId
+        ? { kind: 'plugin', pluginId: tile.pluginId, commandId: tile.commandId, at: Date.now() }
+        : null
+  if (!target) return
+  pinnedRecents.value = togglePinnedRecent(pinnedRecents.value, target)
+  if (!isDemo.value) persistPinnedRecents()
+}
+
+function reorderRecentPins(fromKey: string, toKey: string): void {
+  const next = reorderPinnedRecents(pinnedRecents.value, fromKey, toKey)
+  pinnedRecents.value = next
+  if (!isDemo.value) persistPinnedRecents()
+}
+
+async function reorderAppPins(fromId: string, toId: string): Promise<void> {
+  const prev = [...pinnedIds.value]
+  const next = reorderPinnedIds(prev, fromId, toId)
+  if (next.length === prev.length && next.every((id, i) => id === prev[i])) return
+  pinnedIds.value = next
+  apps.value = reorderApps(apps.value, next)
+  if (isDemo.value) return
+  const r = await host('apps:reorder-pins', { ids: next })
+  if (!r.ok) {
+    pinnedIds.value = prev
+    apps.value = reorderApps(apps.value, prev)
+    opError.value = { id: '', name: '', error: `置顶排序保存失败：${r.error ?? '未知错误'}` }
+    return
+  }
+  const serverPinned = parsePinnedIds(r.data)
+  if (serverPinned) {
+    pinnedIds.value = serverPinned
+    apps.value = reorderApps(apps.value, serverPinned)
   }
 }
 
@@ -1133,6 +1199,9 @@ onBeforeUnmount(() => {
           @hover="(i: number) => (emptyIndex = i)"
           @app-open="onAppOpen"
           @app-pin="onAppPin"
+          @app-reorder="reorderAppPins"
+          @recent-pin="toggleRecentPin"
+          @recent-reorder="reorderRecentPins"
           @toggle-apps="toggleAppsExpanded"
           @resize="onContentResize"
           @refresh-apps="onRefreshApps"
